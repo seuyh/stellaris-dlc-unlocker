@@ -5,14 +5,14 @@
   },
   {
     "name": "cream_api.ini",
-    "sha": "065462057495eb826b70a2c50144e10030465bbd"
+    "sha": "66af481736e094bf0c003411ad47bb0d9dd9bebc"
   },
   {
     "name": "lib32Creamlinux.so",
-    "sha": "643e4868030422a294e2f0f21bf999d887eee4a2"
+    "sha": "56b1e4322b9ae8e607d99ea59eaaed1d22d5d1f0"
   },
   {
     "name": "lib64Creamlinux.so",
-    "sha": "f6b2e99e283b0cd4ffbde483250afd548ead081e"
+    "sha": "c0f36b33d3fce733b5cb084b154700acc915d720"
   }
 ]
