@@ -798,7 +798,7 @@ $INSTALL_SCRIPT = [scriptblock]::Create($BG_COMMON.ToString() + @'
                             $downloaded = $true
                             break
                         } catch {
-                            _Log "  Download failed from $($source.label) for $f: $($_.Exception.Message)" 'WARN'
+                            _Log "  Download failed from $($source.label) for $($f): $($_.Exception.Message)" 'WARN'
                         }
                     }
 
