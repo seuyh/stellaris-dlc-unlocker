@@ -585,52 +585,113 @@ $INSTALL_SCRIPT = [scriptblock]::Create($BG_COMMON.ToString() + @'
         'creamapi_launcher_files' = @('steam_api64.dll', 'SmokeAPI.config.json', 'cream_api.ini')
     }
 
+    function _GetGitBlobSha1 {
+        param([string]$FilePath)
+        $bytes = [System.IO.File]::ReadAllBytes($FilePath)
+        $header = [System.Text.Encoding]::ASCII.GetBytes("blob $($bytes.Length)`0")
+        $blob = New-Object byte[] ($header.Length + $bytes.Length)
+        [System.Array]::Copy($header, 0, $blob, 0, $header.Length)
+        [System.Array]::Copy($bytes, 0, $blob, $header.Length, $bytes.Length)
+        $sha1 = [System.Security.Cryptography.SHA1]::Create()
+        try {
+            $hashBytes = $sha1.ComputeHash($blob)
+        } finally {
+            $sha1.Dispose()
+        }
+        $hex = [System.BitConverter]::ToString($hashBytes)
+        return $hex.Replace('-', '').ToLowerInvariant()
+    }
+
     foreach ($pair in @(@{sub='creamapi_steam_files';dest=$steamCache},@{sub='creamapi_launcher_files';dest=$launchCache})) {
         New-Item -ItemType Directory -Path $pair.dest -Force | Out-Null
         $useJsDelivr = $false
 
         try {
             $wc2 = [System.Net.WebClient]::new()
-            $wc2.Headers.Add('User-Agent','StellarisDLCUnlocker-PS/1.0')
-            $items = @($wc2.DownloadString("$_ORIGIN_API/$($pair.sub)") | ConvertFrom-Json)
-            $wc2.Dispose()
+            try {
+                $wc2.Headers.Add('User-Agent','StellarisDLCUnlocker-PS/1.0')
+                $items = $wc2.DownloadString("$_ORIGIN_API/$($pair.sub)") | ConvertFrom-Json
+            } finally {
+                $wc2.Dispose()
+            }
+
+            $apiFileItems = New-Object 'System.Collections.Generic.List[object]'
+            foreach ($entry in $items) {
+                if ($entry -is [System.Array]) {
+                    foreach ($nestedEntry in $entry) {
+                        if ($nestedEntry.type -eq 'file' -and -not ($pair.sub -eq 'creamapi_launcher_files' -and $nestedEntry.name -eq 'manifest.json')) { [void]$apiFileItems.Add($nestedEntry) }
+                    }
+                } elseif ($entry.type -eq 'file' -and -not ($pair.sub -eq 'creamapi_launcher_files' -and $entry.name -eq 'manifest.json')) {
+                    [void]$apiFileItems.Add($entry)
+                }
+            }
+            $downloadItems = $apiFileItems.ToArray()
+            if ($downloadItems.Count -eq 0) {
+                throw "GitHub contents API returned no file entries for $($pair.sub)."
+            }
 
             if ($pair.sub -eq 'creamapi_launcher_files') {
-                $githubFileItems = @($items | Where-Object { $_.type -eq 'file' -and $_.name -ne 'manifest.json' })
-                $githubFileNames = @($githubFileItems | ForEach-Object { [string]$_.name })
-
+                $githubFileNames = @($downloadItems | ForEach-Object { [string]$_.name })
                 $missingRequired = @($fallbackFiles[$pair.sub] | Where-Object { $_ -notin $githubFileNames })
                 if ($missingRequired.Count -gt 0) {
                     throw "GitHub launcher folder is missing required file(s): $($missingRequired -join ', ')"
                 }
 
-                $allowedCacheNames = @($githubFileNames) + @($githubFileNames | ForEach-Object { "$_.sha" })
+                $allowedCacheNames = @()
+                foreach ($fileName in $githubFileNames) {
+                    $allowedCacheNames += $fileName
+                    $allowedCacheNames += "$fileName.sha"
+                }
                 Get-ChildItem -LiteralPath $pair.dest -Force -ErrorAction SilentlyContinue |
                     Where-Object { $_.PSIsContainer -or $_.Name -notin $allowedCacheNames } |
                     Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
                 _Log "  Launcher cache reconciled with GitHub folder ($($githubFileNames.Count) file(s))." 'OK'
-
-                $downloadItems = $githubFileItems
-            } else {
-                $downloadItems = @($items | Where-Object { $_.type -eq 'file' })
             }
 
             foreach ($item in $downloadItems) {
-                $dest2 = Join-Path $pair.dest $item.name
+                $itemName = [string]$item.name
+                if ([string]::IsNullOrWhiteSpace($itemName)) {
+                    throw "GitHub returned an invalid filename for $($pair.sub)."
+                }
+                $dest2 = Join-Path -Path ([string]$pair.dest) -ChildPath $itemName
                 $hashFile = "$dest2.sha"
-                if (-not ((Test-Path $dest2) -and (Test-Path $hashFile) -and ((Get-Content $hashFile -Raw).Trim() -eq $item.sha))) {
+                $remoteSha = [string]$item.sha
+                $isCurrent = $false
+
+                if ((Test-Path -LiteralPath $dest2 -PathType Leaf) -and $remoteSha) {
+                    $localSha = _GetGitBlobSha1 -FilePath $dest2
+                    if ($localSha -eq $remoteSha) {
+                        $isCurrent = $true
+                        if (-not (Test-Path -LiteralPath $hashFile) -or (Get-Content -LiteralPath $hashFile -Raw).Trim() -ne $remoteSha) {
+                            $remoteSha | Out-File -FilePath $hashFile -Encoding ascii -Force
+                        }
+                    }
+                }
+
+                if (-not $isCurrent) {
                     $wc3 = [System.Net.WebClient]::new()
-                    $wc3.Headers.Add('User-Agent','StellarisDLCUnlocker-PS/1.0')
-                    $wc3.DownloadFile($item.download_url, $dest2)
-                    $wc3.Dispose()
-                    $item.sha | Out-File -FilePath $hashFile -Encoding ascii -Force
-                    _Log "  OK (GitHub): $($item.name)" 'OK'
+                    try {
+                        $wc3.Headers.Add('User-Agent','StellarisDLCUnlocker-PS/1.0')
+                        $wc3.DownloadFile([string]$item.download_url, $dest2)
+                    } finally {
+                        $wc3.Dispose()
+                    }
+
+                    if ($remoteSha) {
+                        $downloadedSha = _GetGitBlobSha1 -FilePath $dest2
+                        if ($downloadedSha -ne $remoteSha) {
+                            Remove-Item -LiteralPath $dest2 -Force -ErrorAction SilentlyContinue
+                            throw "GitHub download hash mismatch for $itemName."
+                        }
+                        $remoteSha | Out-File -FilePath $hashFile -Encoding ascii -Force
+                    }
+                    _Log "  OK (GitHub): $itemName" 'OK'
                 } else {
-                    _Log "  Cached (GitHub): $($item.name)" 'OK'
+                    _Log "  Cached (GitHub, hash verified): $itemName" 'OK'
                 }
             }
         } catch {
-            _Log "  GitHub API timeout/error, switching to jsDelivr for $($pair.sub)... $($_.Exception.Message)" 'WARN'
+            _Log "  GitHub sync failed, switching to jsDelivr for $($pair.sub)... $($_.Exception.Message)" 'WARN'
             $useJsDelivr = $true
         }
 
@@ -638,21 +699,50 @@ $INSTALL_SCRIPT = [scriptblock]::Create($BG_COMMON.ToString() + @'
             $baseUrl = "https://cdn.jsdelivr.net/gh/seuyh/stellaris-dlc-unlocker@main/$($pair.sub)"
 
             $manifest = $null
-            try {
-                $wc4 = [System.Net.WebClient]::new()
-                $wc4.Headers.Add('User-Agent','StellarisDLCUnlocker-PS/1.0')
-                $manifest = @($wc4.DownloadString("$baseUrl/manifest.json") | ConvertFrom-Json)
-                $wc4.Dispose()
-            } catch {
-                _Log "  No manifest.json via jsDelivr for $($pair.sub), will re-download from the explicit fallback list." 'WARN'
+            $manifestUrls = @(
+                "https://raw.githubusercontent.com/seuyh/stellaris-dlc-unlocker/main/$($pair.sub)/manifest.json",
+                "$baseUrl/manifest.json"
+            )
+            foreach ($manifestUrl in $manifestUrls) {
+                try {
+                    $wc4 = [System.Net.WebClient]::new()
+                    try {
+                        $wc4.Headers.Add('User-Agent','StellarisDLCUnlocker-PS/1.0')
+                        $manifest = $wc4.DownloadString($manifestUrl) | ConvertFrom-Json
+                    } finally {
+                        $wc4.Dispose()
+                    }
+                    if ($manifest) { break }
+                } catch {
+                    $manifest = $null
+                }
+            }
+
+            $manifestEntries = New-Object 'System.Collections.Generic.List[object]'
+            foreach ($entry in $manifest) {
+                if ($entry -is [System.Array]) {
+                    foreach ($nestedEntry in $entry) {
+                        if ($nestedEntry.name) { [void]$manifestEntries.Add($nestedEntry) }
+                    }
+                } elseif ($entry.name) {
+                    [void]$manifestEntries.Add($entry)
+                }
+            }
+            $manifestItems = $manifestEntries.ToArray()
+            if ($manifestItems.Count -eq 0) {
+                _Log "  No usable manifest for $($pair.sub); using the explicit fallback list." 'WARN'
             }
 
             if ($pair.sub -eq 'creamapi_launcher_files') {
-                $manifestFileNames = @($manifest | Where-Object { $_.name -and $_.name -in $fallbackFiles[$pair.sub] } | ForEach-Object { [string]$_.name })
+                $manifestFileNames = @($manifestItems | Where-Object { $_.name -in $fallbackFiles[$pair.sub] } | ForEach-Object { [string]$_.name })
                 if ($manifestFileNames.Count -eq 0) {
                     $manifestFileNames = @($fallbackFiles[$pair.sub])
                 }
-                $jsDelivrAllowedNames = @($manifestFileNames) + @($manifestFileNames | ForEach-Object { "$_.sha" })
+                $jsDelivrAllowedNames = @()
+                foreach ($fileName in $manifestFileNames) {
+                    $jsDelivrAllowedNames += $fileName
+                    $jsDelivrAllowedNames += "$fileName.sha"
+                }
                 Get-ChildItem -LiteralPath $pair.dest -Force -ErrorAction SilentlyContinue |
                     Where-Object { $_.PSIsContainer -or $_.Name -notin $jsDelivrAllowedNames } |
                     Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
@@ -660,41 +750,78 @@ $INSTALL_SCRIPT = [scriptblock]::Create($BG_COMMON.ToString() + @'
             }
 
             foreach ($f in $fallbackFiles[$pair.sub]) {
-                $dest2    = Join-Path $pair.dest $f
+                $dest2 = Join-Path -Path ([string]$pair.dest) -ChildPath ([string]$f)
                 $hashFile = "$dest2.sha"
+                $remoteSha = $null
+                if ($manifestItems.Count -gt 0) {
+                    $manifestEntry = $manifestItems | Where-Object { [string]$_.name -eq [string]$f } | Select-Object -First 1
+                    if ($manifestEntry) { $remoteSha = [string]$manifestEntry.sha }
+                }
 
-                $remoteSha = if ($manifest) { ($manifest | Where-Object { $_.name -eq $f } | Select-Object -First 1).sha } else { $null }
                 $needDownload = $true
-                if ($remoteSha -and (Test-Path $dest2) -and (Test-Path $hashFile) -and
-                    ((Get-Content $hashFile -Raw).Trim() -eq $remoteSha)) {
-                    $needDownload = $false
+                if ($remoteSha -and (Test-Path -LiteralPath $dest2 -PathType Leaf)) {
+                    $localSha = _GetGitBlobSha1 -FilePath $dest2
+                    if ($localSha -eq $remoteSha) {
+                        $needDownload = $false
+                        if (-not (Test-Path -LiteralPath $hashFile) -or (Get-Content -LiteralPath $hashFile -Raw).Trim() -ne $remoteSha) {
+                            $remoteSha | Out-File -FilePath $hashFile -Encoding ascii -Force
+                        }
+                    }
                 }
 
                 if ($needDownload) {
-                    try {
-                        $wc3 = [System.Net.WebClient]::new()
-                        $wc3.Headers.Add('User-Agent','StellarisDLCUnlocker-PS/1.0')
-                        $wc3.DownloadFile("$baseUrl/$f", $dest2)
-                        $wc3.Dispose()
-                        if ($remoteSha) { $remoteSha | Out-File -FilePath $hashFile -Encoding ascii -Force }
-                        _Log "  OK (jsDelivr): $f" 'OK'
-                    } catch {
-                        _Log "  Failed to download via jsDelivr: $f" 'ERROR'
+                    $downloaded = $false
+                    $downloadSources = @(
+                        @{url="$baseUrl/$f"; label='jsDelivr'},
+                        @{url="https://raw.githubusercontent.com/seuyh/stellaris-dlc-unlocker/main/$($pair.sub)/$f"; label='GitHub raw'}
+                    )
+                    foreach ($source in $downloadSources) {
+                        try {
+                            $wc3 = [System.Net.WebClient]::new()
+                            try {
+                                $wc3.Headers.Add('User-Agent','StellarisDLCUnlocker-PS/1.0')
+                                $wc3.DownloadFile([string]$source.url, $dest2)
+                            } finally {
+                                $wc3.Dispose()
+                            }
+
+                            if ($remoteSha) {
+                                $downloadedSha = _GetGitBlobSha1 -FilePath $dest2
+                                if ($downloadedSha -ne $remoteSha) {
+                                    Remove-Item -LiteralPath $dest2 -Force -ErrorAction SilentlyContinue
+                                    throw "Downloaded file hash does not match manifest for $f."
+                                }
+                                $remoteSha | Out-File -FilePath $hashFile -Encoding ascii -Force
+                            }
+
+                            _Log "  OK ($($source.label)): $f" 'OK'
+                            $downloaded = $true
+                            break
+                        } catch {
+                            _Log "  Download failed from $($source.label) for $f: $($_.Exception.Message)" 'WARN'
+                        }
+                    }
+
+                    if (-not $downloaded) {
+                        Remove-Item -LiteralPath $dest2 -Force -ErrorAction SilentlyContinue
+                        Remove-Item -LiteralPath $hashFile -Force -ErrorAction SilentlyContinue
+                        _Log "  Failed to download a verified copy of $f." 'ERROR'
                     }
                 } else {
-                    _Log "  Cached (jsDelivr): $f" 'OK'
+                    _Log "  Cached (hash verified): $f" 'OK'
                 }
             }
         }
 
         if ($pair.sub -eq 'creamapi_launcher_files') {
             foreach ($requiredFile in $fallbackFiles[$pair.sub]) {
-                if (-not (Test-Path (Join-Path $pair.dest $requiredFile))) {
+                if (-not (Test-Path -LiteralPath (Join-Path $pair.dest $requiredFile) -PathType Leaf)) {
                     throw "Required SmokeAPI launcher file is missing after GitHub/jsDelivr download: $requiredFile"
                 }
             }
         }
     }
+
     _Log "⬇ Syncing SmokeAPI launcher files from repo... done."
 
     _Log "🔄 Updating cream_api.ini via steamcmd..."
