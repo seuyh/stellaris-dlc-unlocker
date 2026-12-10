@@ -1,1369 +1,1200 @@
-#Requires -Version 5.1
-Set-StrictMode -Version 5.1
-$ErrorActionPreference = 'Stop'
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms
+#!/bin/bash
+set -uo pipefail
 
-if (-not ('Picker.FolderDialog' -as [type])) {
-    Add-Type @'
-using System;
-using System.Runtime.InteropServices;
-namespace Picker {
-    [ComImport, Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE"),
-     InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    public interface IShellItem {
-        void BindToHandler(IntPtr pbc, [In] ref Guid bhid, [In] ref Guid riid, out IntPtr ppv);
-        void GetParent(out IShellItem ppsi);
-        void GetDisplayName(uint sigdn, [MarshalAs(UnmanagedType.LPWStr)] out string ppszName);
-        void GetAttributes(uint mask, out uint attribs);
-        void Compare(IShellItem psi, uint hint, out int order);
-    }
-    [ComImport, Guid("42F85136-DB7E-439C-85F1-E4075D135FC8"),
-     InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    public interface IFileDialog {
-        [PreserveSig] int Show(IntPtr hwnd);
-        void SetFileTypes(uint c, IntPtr types);
-        void SetFileTypeIndex(uint i);
-        void GetFileTypeIndex(out uint i);
-        void Advise(IntPtr sink, out uint cookie);
-        void Unadvise(uint cookie);
-        void SetOptions(uint fos);
-        void GetOptions(out uint fos);
-        void SetDefaultFolder(IShellItem psi);
-        void SetFolder(IShellItem psi);
-        void GetFolder(out IShellItem ppsi);
-        void GetCurrentSelection(out IShellItem ppsi);
-        void SetFileName([MarshalAs(UnmanagedType.LPWStr)] string name);
-        void GetFileName([MarshalAs(UnmanagedType.LPWStr)] out string name);
-        void SetTitle([MarshalAs(UnmanagedType.LPWStr)] string title);
-        void SetOkButtonLabel([MarshalAs(UnmanagedType.LPWStr)] string text);
-        void SetFileNameLabel([MarshalAs(UnmanagedType.LPWStr)] string label);
-        void GetResult(out IShellItem ppsi);
-        void AddPlace(IShellItem psi, int fdap);
-        void SetDefaultExtension([MarshalAs(UnmanagedType.LPWStr)] string ext);
-        void Close(int hr);
-        void SetClientGuid([In] ref Guid guid);
-        void ClearClientData();
-        void SetFilter(IntPtr filter);
-    }
-    public static class FolderDialog {
-        static readonly Guid CLSID = new Guid("DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7");
-        [DllImport("shell32.dll", CharSet=CharSet.Unicode, PreserveSig=false)]
-        static extern void SHCreateItemFromParsingName(string path, IntPtr pbc,
-            [In] ref Guid riid, [MarshalAs(UnmanagedType.Interface)] out IShellItem ppv);
-        public static string Pick(string title, string initial = null) {
-            var dlg = (IFileDialog)Activator.CreateInstance(Type.GetTypeFromCLSID(CLSID));
-            try {
-                uint opts; dlg.GetOptions(out opts);
-                dlg.SetOptions(opts | 0x20);
-                dlg.SetTitle(title);
-                if (!string.IsNullOrEmpty(initial)) {
-                    try {
-                        var iid = new Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE");
-                        IShellItem si;
-                        SHCreateItemFromParsingName(initial, IntPtr.Zero, ref iid, out si);
-                        dlg.SetFolder(si);
-                    } catch {}
-                }
-                if (dlg.Show(IntPtr.Zero) != 0) return null;
-                IShellItem res; dlg.GetResult(out res);
-                string path; res.GetDisplayName(0x80028000, out path);
-                return path;
-            } finally { Marshal.ReleaseComObject(dlg); }
-        }
-    }
-}
-'@
+APPID="281990"
+APP_DIR="$HOME/.local/share/StellarisDLCUnlocker"
+CACHE_DIR="$APP_DIR/cache"
+LOG_FILE="$APP_DIR/unlocker.log"
+CONFIG_FILE="$APP_DIR/config.ini"
+
+REPO_GITHUB_RAW="https://raw.githubusercontent.com/seuyh/stellaris-dlc-unlocker/main"
+REPO_JSDELIVR="https://cdn.jsdelivr.net/gh/seuyh/stellaris-dlc-unlocker@main"
+
+GITHUB_DLC_URL="$REPO_GITHUB_RAW/dlc_data.json"
+JSDELIVR_DLC_URL="$REPO_JSDELIVR/dlc_data.json"
+GITHUB_HASHES_URL="$REPO_GITHUB_RAW/hashes.json"
+JSDELIVR_HASHES_URL="$REPO_JSDELIVR/hashes.json"
+SERVER_URL="anblocker.biz"
+STEAMCMD_API="https://api.steamcmd.net/v1/info"
+
+CREAMLINUX_SUBDIR="creamlinux"
+CREAMLINUX_FILES=(cream.sh lib32Creamlinux.so lib64Creamlinux.so cream_api.ini)
+
+mkdir -p "$APP_DIR" "$CACHE_DIR"
+
+C_RESET=$'\e[0m'; C_BOLD=$'\e[1m'; C_DIM=$'\e[2m'
+C_RED=$'\e[31m'; C_GREEN=$'\e[32m'; C_YELLOW=$'\e[33m'
+C_BLUE=$'\e[34m'; C_MAGENTA=$'\e[35m'; C_CYAN=$'\e[36m'; C_WHITE=$'\e[97m'
+
+LANGUAGE="en"
+
+t() {
+    local key="$1"
+    case "$LANGUAGE" in
+        ru) _t_ru "$key" ;;
+        zh) _t_zh "$key" ;;
+        *)  _t_en "$key" ;;
+    esac
 }
 
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-
-$STELLARIS_APP_ID  = '281990'
-$APP_DIR           = Join-Path $env:LOCALAPPDATA 'StellarisDLCUnlocker'
-$CACHE_DIR         = Join-Path $APP_DIR 'cache'
-$LOG_FILE          = Join-Path $APP_DIR 'unlocker.log'
-$ORIGIN_API        = 'https://api.github.com/repos/seuyh/stellaris-dlc-unlocker/contents'
-
-$GITHUB_DLC_URL      = 'https://raw.githubusercontent.com/seuyh/stellaris-dlc-unlocker/main/dlc_data.json'
-$GITHUB_HASHES_URL   = 'https://raw.githubusercontent.com/seuyh/stellaris-dlc-unlocker/main/hashes.json'
-
-$JSDELIVR_DLC_URL    = 'https://cdn.jsdelivr.net/gh/seuyh/stellaris-dlc-unlocker@main/dlc_data.json'
-$JSDELIVR_HASHES_URL = 'https://cdn.jsdelivr.net/gh/seuyh/stellaris-dlc-unlocker@main/hashes.json'
-
-$SERVER_URL        = 'anblocker.biz'
-$ALT_LAUNCHERS     = @('paradox-launcher-installer-2026_11_1.exe', 'launcher-installer-windows_2024.14.msi', 'launcher-installer-windows_2024.13.msi')
-
-$STEAMCMD_API      = 'https://api.steamcmd.net/v1/info'
-
-New-Item -ItemType Directory -Path $APP_DIR, $CACHE_DIR -Force | Out-Null
-
-$script:dlcData         = $null
-$script:serverUrl       = $null
-$script:altLauncher     = $null
-$script:outdatedFolders = @()
-$script:L               = $null
-$script:curLang         = 'en'
-$script:Q               = [System.Collections.Concurrent.ConcurrentQueue[object]]::new()
-
-$BUILTIN = @{
-    en = @{
-        title='STELLARIS DLC UNLOCKER'; path_label='STELLARIS PATH'; lbl_launcher_path='LAUNCHER PATH'; browse='Browse'
-        status_label='STATUS'; options_label='OPTIONS'
-        chk_full='Full reinstall (deletes saves and settings)'
-        chk_skip='Skip Paradox Launcher reinstall'
-        chk_no_update='Disable launcher auto-update (recommended)'
-        confirm_no_update='Launcher auto-update may break DLC unlock functionality. Disable anyway?'
-        lbl_launcher='Paradox Launcher Version'
-        launcher_default='Default (From game folder)'
-        dlc_label='DLC LIST'; install_btn='⚡  INSTALL'; launch_btn='▶  LAUNCH STELLARIS'; refresh_tip='Refresh'
-        status_installed='✅  Installed'; status_not_installed='⭕  Not installed'
-        status_not_found='❌  Stellaris folder not found'; status_loading='⏳  Loading data...'
-        err_no_exe='stellaris.exe not found in selected folder.'
-        err_loading='Server data is still loading. Please wait.'
-        err_title='Error'; warn_title='Warning'; wait_title='Please wait'; confirm_title='Confirm'
-        confirm_full='This will delete ALL Stellaris saves and settings. Continue?'
-        dlc_ok='OK'; dlc_old='Outdated'; dlc_missing='Missing'; status_unstable='Unstable'
-        chk_unstable='Install unstable DLCs (may break other DLCs)'; unstable='⚠ Unstable'
-        unstable_warning_title='UNSTABLE DLC WARNING'
-        unstable_warning_body='These DLCs may break other DLCs or cause game problems.'
-        unstable_warning_fix='If something breaks, delete the following DLC folders from the Stellaris game folder:'
-        unstable_warning_none='(No unstable DLC folders found)'
-        confirm_unstable='Install unstable DLCs anyway?'
-        sandbox_warn='⚠ Incompatible Sandbox launcher detected! It will be forcefully removed and reinstalled.'
-    }
-    ru = @{
-        title='STELLARIS DLC UNLOCKER'; path_label='ПУТЬ К STELLARIS'; lbl_launcher_path='ПУТЬ К ЛАУНЧЕРУ'; browse='Обзор'
-        status_label='СТАТУС'; options_label='ОПЦИИ'
-        chk_full='Полная переустановка (удалит сохранения и настройки)'
-        chk_skip='Пропустить переустановку Paradox Launcher'
-        chk_no_update='Отключить авто-обновление лаунчера (рекомендуется)'
-        confirm_no_update='Авто-обновление лаунчера может нарушить работу разблокировки DLC. Всё равно отключить?'
-        lbl_launcher='Версия Paradox Launcher'
-        launcher_default='По умолчанию (Из папки с игрой)'
-        dlc_label='СПИСОК DLC'; install_btn='⚡  УСТАНОВИТЬ'; launch_btn='▶  ЗАПУСТИТЬ STELLARIS'; refresh_tip='Обновить'
-        status_installed='✅  Установлен'; status_not_installed='⭕  Не установлен'
-        status_not_found='❌  Папка Stellaris не найдена'; status_loading='⏳  Загрузка данных...'
-        err_no_exe='stellaris.exe не найден в указанной папке.'
-        err_loading='Данные сервера ещё загружаются. Подождите.'
-        err_title='Ошибка'; warn_title='Предупреждение'; wait_title='Подождите'; confirm_title='Подтверждение'
-        confirm_full='Это удалит ВСЕ сохранения и настройки Stellaris. Продолжить?'
-        dlc_ok='OK'; dlc_old='Устарел'; dlc_missing='Отсутствует'; status_unstable='Нестабильное'
-        chk_unstable='Устанавливать нестабильные DLC (могут сломать другие DLC)'; unstable='⚠ Нестабильный'
-        unstable_warning_title='ПРЕДУПРЕЖДЕНИЕ: НЕСТАБИЛЬНЫЕ DLC'
-        unstable_warning_body='Эти DLC могут сломать другие DLC или вызвать проблемы с игрой.'
-        unstable_warning_fix='Если что-то сломается, удалите следующие папки DLC из папки с игрой Stellaris:'
-        unstable_warning_none='(Нестабильные папки DLC не найдены)'
-        confirm_unstable='Всё равно установить нестабильные DLC?'
-        sandbox_warn='⚠ Обнаружен несовместимый Sandbox-лаунчер! Он будет принудительно удалён и переустановлен.'
-    }
-    zh = @{
-        title='STELLARIS DLC UNLOCKER'; path_label='STELLARIS 路径'; lbl_launcher_path='启动器路径'; browse='浏览'
-        status_label='状态'; options_label='选项'
-        chk_full='完整重装（将删除存档和设置）'; chk_skip='跳过 Paradox Launcher 重装'
-        chk_no_update='禁用启动器自动更新（推荐）'
-        confirm_no_update='启动器自动更新可能导致 DLC 解锁功能异常。仍要禁用吗？'
-        lbl_launcher='Paradox Launcher 版本'
-        launcher_default='默认 (来自游戏目录)'
-        dlc_label='DLC 列表'; install_btn='⚡  安装'; launch_btn='▶  启动 STELLARIS'; refresh_tip='刷新'
-        status_installed='✅  已安装'; status_not_installed='⭕  未安装'
-        status_not_found='❌  未找到 Stellaris 目录'; status_loading='⏳  正在加载数据...'
-        err_no_exe='在所选文件夹中未找到 stellaris.exe。'
-        err_loading='服务器数据仍在加载中，请稍候。'
-        err_title='错误'; warn_title='警告'; wait_title='请稍候'; confirm_title='确认'
-        confirm_full='这将删除所有 Stellaris 存档和设置。是否继续？'
-        dlc_ok='OK'; dlc_old='已过时'; dlc_missing='缺失'; status_unstable='不稳定'
-        chk_unstable='安装不稳定 DLC（可能导致其他 DLC 出现问题）'; unstable='⚠ 不稳定'
-        unstable_warning_title='警告：不稳定 DLC'
-        unstable_warning_body='这些 DLC 可能导致其他 DLC 出现问题或影响游戏运行。'
-        unstable_warning_fix='如果出现问题，请删除 Stellaris 游戏目录中的以下 DLC 文件夹：'
-        unstable_warning_none='（未找到不稳定 DLC 文件夹）'
-        confirm_unstable='仍然安装不稳定 DLC？'
-        sandbox_warn='⚠ 检测到不兼容的沙盒启动器！将被强制卸载并重新安装。'
-    }
+_t_en() {
+    case "$1" in
+        title) echo "Stellaris DLC Unlocker" ;;
+        menu_header) echo "MAIN MENU" ;;
+        m_status) echo "Status" ;;
+        m_install) echo "Install / Update" ;;
+        fetching_dlc_info) echo "Fetching DLC info:" ;;
+        fetching_file) echo "  -> In progress:" ;;
+        m_steam_launch) echo "Set Steam launch options" ;;
+        m_lang) echo "Language" ;;
+        m_log) echo "Log" ;;
+        m_exit) echo "Exit" ;;
+        choose) echo "> " ;;
+        steam_found) echo "Steam:" ;;
+        steam_not_found) echo "Steam not found." ;;
+        game_found) echo "Stellaris:" ;;
+        game_not_found) echo "Stellaris not found." ;;
+        native_build) echo "Native Linux build." ;;
+        not_native) echo "Not a native Linux build. Use the Proton unlocker instead." ;;
+        downloading) echo "Downloading" ;;
+        fetching_dlc_list) echo "Fetching DLC list..." ;;
+        dlc_list_ok) echo "DLC list loaded." ;;
+        dlc_list_fail) echo "Failed to fetch DLC list." ;;
+        fetching_creamlinux) echo "Downloading CreamLinux files..." ;;
+        creamlinux_ok) echo "CreamLinux files ready." ;;
+        copying_files) echo "Copying files to game folder..." ;;
+        to_download) echo "DLC to download:" ;;
+        unpacking) echo "Unpacking..." ;;
+        updating_ini) echo "Updating cream_api.ini..." ;;
+        ini_updated) echo "cream_api.ini: added" ;;
+        ini_skip) echo "SteamCMD unavailable, skipped." ;;
+        install_done) echo "Done." ;;
+        patch_launch_header) echo "Steam launch options" ;;
+        patch_userdata_not_found) echo "Steam userdata folder not found." ;;
+        patch_localconfig_not_found) echo "localconfig.vdf not found." ;;
+        patch_backup) echo "Backup:" ;;
+        patch_done) echo "Launch options set." ;;
+        steam_running_prompt) echo "Steam is running and must be closed to apply launch options. Close it now? [Y/n]: " ;;
+        steam_closing) echo "Closing Steam..." ;;
+        steam_close_ok) echo "Steam closed." ;;
+        steam_close_fail) echo "Could not close Steam, aborting." ;;
+        abort_steam_running) echo "Skipped: Steam is still running." ;;
+        press_enter) echo "Press Enter to continue..." ;;
+        enter_game_path) echo "Game path (or Enter to cancel): " ;;
+        invalid_game_path) echo "Path does not exist." ;;
+        enter_steam_path) echo "Steam not auto-detected. Enter Steam folder path (or Enter to cancel): " ;;
+        invalid_steam_path) echo "Not a valid Steam folder (no 'steamapps' inside)." ;;
+        invalid_choice) echo "Invalid choice." ;;
+        log_empty) echo "Log is empty." ;;
+        confirm_install) echo "Proceed? [Y/n]: " ;;
+        install_unstable) echo "Install unstable DLCs? [y/N]: " ;;
+        unstable_warning_title) echo "UNSTABLE DLC WARNING" ;;
+        unstable_warning_body) echo "These DLCs may break other DLCs or cause game problems." ;;
+        unstable_warning_fix) echo "If something breaks, delete the following DLC folders from the Stellaris game folder:" ;;
+        unstable_warning_none) echo "(No unstable DLC folders found)" ;;
+        unstable_warning_confirm) echo "Install unstable DLCs anyway? [y/N]: " ;;
+        dlc_status_header) echo "DLC STATUS" ;;
+        status_installed) echo "Installed" ;;
+        status_missing) echo "Not installed" ;;
+        status_outdated) echo "Outdated" ;;
+        status_unstable) echo "Unstable" ;;
+        status_legend) echo "Legend" ;;
+        cancelled) echo "Cancelled." ;;
+        no_dlc_to_download) echo "All DLC up to date." ;;
+        hashes_skip) echo "Could not fetch hashes.json, skipping integrity check." ;;
+        dlc_outdated) echo "Outdated content, will re-download:" ;;
+        flatpak_steam) echo "(Flatpak)" ;;
+        *) echo "$1" ;;
+    esac
 }
 
-function Write-Log([string]$msg, [string]$level = 'INFO') {
-    Add-Content -Path $LOG_FILE -Value "[$(Get-Date -Format 'HH:mm:ss')][$level] $msg" -Encoding UTF8 -ErrorAction SilentlyContinue
+_t_ru() {
+    case "$1" in
+        title) echo "Stellaris DLC Unlocker" ;;
+        menu_header) echo "ГЛАВНОЕ МЕНЮ" ;;
+        m_status) echo "Статус" ;;
+        m_install) echo "Установить / обновить" ;;
+        fetching_dlc_info) echo "Запрос данных DLC:" ;;
+        fetching_file) echo "  -> В процессе:" ;;
+        m_steam_launch) echo "Прописать параметры запуска Steam" ;;
+        m_lang) echo "Язык" ;;
+        m_log) echo "Лог" ;;
+        m_exit) echo "Выход" ;;
+        choose) echo "> " ;;
+        steam_found) echo "Steam:" ;;
+        steam_not_found) echo "Steam не найден." ;;
+        game_found) echo "Stellaris:" ;;
+        game_not_found) echo "Stellaris не найден." ;;
+        native_build) echo "Нативная Linux-версия." ;;
+        not_native) echo "Не нативная Linux-версия. Используйте анлокер для Proton." ;;
+        downloading) echo "Скачивание" ;;
+        fetching_dlc_list) echo "Получение списка DLC..." ;;
+        dlc_list_ok) echo "Список DLC загружен." ;;
+        dlc_list_fail) echo "Не удалось получить список DLC." ;;
+        fetching_creamlinux) echo "Скачивание файлов CreamLinux..." ;;
+        creamlinux_ok) echo "Файлы CreamLinux готовы." ;;
+        copying_files) echo "Копирование файлов в папку игры..." ;;
+        to_download) echo "DLC к скачиванию:" ;;
+        unpacking) echo "Распаковка..." ;;
+        updating_ini) echo "Обновление cream_api.ini..." ;;
+        ini_updated) echo "cream_api.ini: добавлено" ;;
+        ini_skip) echo "SteamCMD недоступен, пропущено." ;;
+        install_done) echo "Готово." ;;
+        patch_launch_header) echo "Параметры запуска Steam" ;;
+        patch_userdata_not_found) echo "Папка userdata Steam не найдена." ;;
+        patch_localconfig_not_found) echo "localconfig.vdf не найден." ;;
+        patch_backup) echo "Бэкап:" ;;
+        patch_done) echo "Параметры запуска установлены." ;;
+        steam_running_prompt) echo "Steam запущен, для применения параметров запуска его нужно закрыть. Закрыть сейчас? [Y/n]: " ;;
+        steam_closing) echo "Закрытие Steam..." ;;
+        steam_close_ok) echo "Steam закрыт." ;;
+        steam_close_fail) echo "Не удалось закрыть Steam, отмена." ;;
+        abort_steam_running) echo "Пропущено: Steam всё ещё запущен." ;;
+        press_enter) echo "Нажмите Enter для продолжения..." ;;
+        enter_game_path) echo "Путь к игре (или Enter, чтобы отменить): " ;;
+        invalid_game_path) echo "Такого пути не существует." ;;
+        enter_steam_path) echo "Steam не найден автоматически. Введите путь к папке Steam (или Enter, чтобы отменить): " ;;
+        invalid_steam_path) echo "Это не папка Steam (внутри нет 'steamapps')." ;;
+        invalid_choice) echo "Неверный выбор." ;;
+        log_empty) echo "Лог пуст." ;;
+        confirm_install) echo "Продолжить? [Y/n]: " ;;
+        install_unstable) echo "Устанавливать нестабильные DLC? [y/N]: " ;;
+        unstable_warning_title) echo "ПРЕДУПРЕЖДЕНИЕ: НЕСТАБИЛЬНЫЕ DLC" ;;
+        unstable_warning_body) echo "Эти DLC могут сломать другие DLC или вызвать проблемы с игрой." ;;
+        unstable_warning_fix) echo "Если что-то сломается, удалите следующие папки DLC из папки с игрой Stellaris:" ;;
+        unstable_warning_none) echo "(Нестабильные папки DLC не найдены)" ;;
+        unstable_warning_confirm) echo "Всё равно установить нестабильные DLC? [y/N]: " ;;
+        dlc_status_header) echo "СТАТУС DLC" ;;
+        status_installed) echo "Установлено" ;;
+        status_missing) echo "Не установлено" ;;
+        status_outdated) echo "Устарело" ;;
+        status_unstable) echo "Нестабильное" ;;
+        status_legend) echo "Обозначения" ;;
+        cancelled) echo "Отменено." ;;
+        no_dlc_to_download) echo "Все DLC актуальны." ;;
+        hashes_skip) echo "Не удалось получить hashes.json, проверка целостности пропущена." ;;
+        dlc_outdated) echo "Контент устарел, будет перекачан:" ;;
+        flatpak_steam) echo "(Flatpak)" ;;
+        *) echo "$1" ;;
+    esac
 }
-function T([string]$key) { if ($script:L -and $script:L.ContainsKey($key)) { return $script:L[$key] }; return $key }
 
-function Get-UnstableDlcFolders {
-    $folders = @()
-    if (-not $script:dlcData) { return $folders }
-
-    foreach ($dlc in $script:dlcData) {
-        if (-not $dlc.dlc_folder) { continue }
-        $isUnstable = ($dlc.PSObject.Properties.Name -contains 'unstable') -and [bool]$dlc.unstable
-        if ($isUnstable) {
-            $folders += [string]$dlc.dlc_folder
-        }
-    }
-
-    return @($folders | Select-Object -Unique)
+_t_zh() {
+    case "$1" in
+        title) echo "Stellaris DLC Unlocker" ;;
+        menu_header) echo "主菜单" ;;
+        m_status) echo "状态" ;;
+        m_install) echo "安装 / 更新" ;;
+        fetching_dlc_info) echo "正在获取 DLC 信息:" ;;
+        fetching_file) echo "  -> 正在处理:" ;;
+        m_steam_launch) echo "设置 Steam 启动选项" ;;
+        m_lang) echo "语言" ;;
+        m_log) echo "日志" ;;
+        m_exit) echo "退出" ;;
+        choose) echo "> " ;;
+        steam_found) echo "Steam:" ;;
+        steam_not_found) echo "未找到 Steam。" ;;
+        game_found) echo "Stellaris:" ;;
+        game_not_found) echo "未找到 Stellaris。" ;;
+        native_build) echo "原生 Linux 版本。" ;;
+        not_native) echo "非原生 Linux 版本。请使用 Proton 解锁器。" ;;
+        downloading) echo "下载中" ;;
+        fetching_dlc_list) echo "正在获取 DLC 列表..." ;;
+        dlc_list_ok) echo "DLC 列表已加载。" ;;
+        dlc_list_fail) echo "获取 DLC 列表失败。" ;;
+        fetching_creamlinux) echo "正在下载 CreamLinux 文件..." ;;
+        creamlinux_ok) echo "CreamLinux 文件已就绪。" ;;
+        copying_files) echo "正在复制文件到游戏目录..." ;;
+        to_download) echo "待下载 DLC:" ;;
+        unpacking) echo "正在解压..." ;;
+        updating_ini) echo "正在更新 cream_api.ini..." ;;
+        ini_updated) echo "cream_api.ini: 已添加" ;;
+        ini_skip) echo "SteamCMD 不可用，已跳过。" ;;
+        install_done) echo "完成。" ;;
+        patch_launch_header) echo "Steam 启动选项" ;;
+        patch_userdata_not_found) echo "未找到 Steam userdata 目录。" ;;
+        patch_localconfig_not_found) echo "未找到 localconfig.vdf。" ;;
+        patch_backup) echo "备份:" ;;
+        patch_done) echo "启动选项已设置。" ;;
+        steam_running_prompt) echo "Steam 正在运行，需关闭后才能应用启动选项。现在关闭吗？[Y/n]: " ;;
+        steam_closing) echo "正在关闭 Steam..." ;;
+        steam_close_ok) echo "Steam 已关闭。" ;;
+        steam_close_fail) echo "无法关闭 Steam，已中止。" ;;
+        abort_steam_running) echo "已跳过：Steam 仍在运行。" ;;
+        press_enter) echo "按 Enter 继续..." ;;
+        enter_game_path) echo "游戏路径（直接 Enter 取消）: " ;;
+        invalid_game_path) echo "路径不存在。" ;;
+        enter_steam_path) echo "未自动检测到 Steam。请输入 Steam 文件夹路径（直接 Enter 取消）: " ;;
+        invalid_steam_path) echo "不是有效的 Steam 文件夹（内部没有 'steamapps'）。" ;;
+        invalid_choice) echo "无效选择。" ;;
+        log_empty) echo "日志为空。" ;;
+        confirm_install) echo "继续？[Y/n]: " ;;
+        install_unstable) echo "安装不稳定 DLC？[y/N]: " ;;
+        unstable_warning_title) echo "警告：不稳定 DLC" ;;
+        unstable_warning_body) echo "这些 DLC 可能导致其他 DLC 出现问题或影响游戏运行。" ;;
+        unstable_warning_fix) echo "如果出现问题，请从 Stellaris 游戏目录中删除以下 DLC 文件夹：" ;;
+        unstable_warning_none) echo "（未找到不稳定 DLC 文件夹）" ;;
+        unstable_warning_confirm) echo "仍然安装不稳定 DLC？[y/N]: " ;;
+        dlc_status_header) echo "DLC 状态" ;;
+        status_installed) echo "已安装" ;;
+        status_missing) echo "未安装" ;;
+        status_outdated) echo "已过期" ;;
+        status_unstable) echo "不稳定" ;;
+        status_legend) echo "图例" ;;
+        cancelled) echo "已取消。" ;;
+        no_dlc_to_download) echo "所有 DLC 均为最新。" ;;
+        hashes_skip) echo "无法获取 hashes.json，跳过完整性检查。" ;;
+        dlc_outdated) echo "内容已过期，将重新下载:" ;;
+        flatpak_steam) echo "(Flatpak)" ;;
+        *) echo "$1" ;;
+    esac
 }
 
-function Confirm-UnstableDlc {
-    $folders = @(Get-UnstableDlcFolders)
+log() {
+    local level="$1"; shift
+    local msg="$*"
+    local color="$C_WHITE"
+    case "$level" in
+        OK)   color="$C_GREEN" ;;
+        WARN) color="$C_YELLOW" ;;
+        ERROR) color="$C_RED" ;;
+        INFO) color="$C_CYAN" ;;
+    esac
+    echo -e "${color}[$level]${C_RESET} $msg"
+    echo "$(date '+%Y-%m-%d %H:%M:%S') [$level] $msg" >> "$LOG_FILE"
+}
 
-    $lines = @(
-        (T 'unstable_warning_title'),
-        '',
-        (T 'unstable_warning_body'),
-        '',
-        (T 'unstable_warning_fix')
+hr() { printf "${C_DIM}%s${C_RESET}\n" "------------------------------------------------------------"; }
+
+header() {
+    clear
+    echo -e "${C_BOLD}${C_MAGENTA}=============================================================${C_RESET}"
+    echo -e "${C_BOLD}${C_WHITE}  $(t title)${C_RESET}"
+    echo -e "${C_BOLD}${C_MAGENTA}=============================================================${C_RESET}"
+    echo
+}
+
+pause() {
+    echo
+    ask "$(t press_enter)" _dummy
+}
+
+progress_bar() {
+    local current="$1" total="$2" label="$3"
+    local width=30
+    local pct=0
+    [ "$total" -gt 0 ] && pct=$(( current * 100 / total ))
+    local filled=$(( pct * width / 100 ))
+    local empty=$(( width - filled ))
+    printf "\r${C_CYAN}[%-${width}s]${C_RESET} %3d%% %s" \
+        "$(printf '#%.0s' $(seq 1 $filled) 2>/dev/null)$(printf '.%.0s' $(seq 1 $empty) 2>/dev/null)" \
+        "$pct" "$label"
+}
+
+download_file() {
+    local url="$1" dest="$2" label="${3:-$1}"
+    mkdir -p "$(dirname "$dest")"
+    echo -e "${C_CYAN}$(t downloading):${C_RESET} $label"
+    if ! curl -L --fail --retry 3 --connect-timeout 15 -o "$dest" \
+        --progress-bar "$url"; then
+        log ERROR "Failed to download: $url"
+        return 1
+    fi
+    return 0
+}
+
+http_get() {
+    curl -sL --fail --retry 1 --connect-timeout 5 --max-time 10 -A "StellarisDLCUnlocker-sh/1.0" "$1"
+}
+
+http_get_fast() {
+    curl -sL --fail --connect-timeout 3 --max-time 3 -A "StellarisDLCUnlocker-sh/1.0" "$1"
+}
+
+download_with_fallback() {
+    local rel="$1" dest="$2" label="${3:-$1}"
+    mkdir -p "$(dirname "$dest")"
+    echo -e "${C_DIM}$(t fetching_file) ${C_WHITE}$label${C_RESET}"
+    if curl -fsSL --retry 2 --connect-timeout 10 -o "$dest" "$REPO_GITHUB_RAW/$rel" 2>>"$LOG_FILE"; then
+        log OK "  (GitHub) $label"
+        return 0
+    fi
+    log WARN "  GitHub failed for $label, trying jsDelivr..."
+    if curl -fsSL --retry 2 --connect-timeout 10 -o "$dest" "$REPO_JSDELIVR/$rel" 2>>"$LOG_FILE"; then
+        log OK "  (jsDelivr) $label"
+        return 0
+    fi
+    log ERROR "  Failed to fetch $label from GitHub and jsDelivr."
+    return 1
+}
+
+get_github_dir_shas() {
+    local subdir="$1"
+    local api_url="https://api.github.com/repos/seuyh/stellaris-dlc-unlocker/contents/$subdir"
+    http_get "$api_url" 2>/dev/null || true
+}
+
+get_manifest_shas() {
+    local subdir="$1"
+    local manifest
+    manifest=$(http_get "$REPO_GITHUB_RAW/$subdir/manifest.json" 2>/dev/null) || true
+    if [ -z "$manifest" ]; then
+        manifest=$(http_get "$REPO_JSDELIVR/$subdir/manifest.json" 2>/dev/null) || true
+    fi
+    echo "$manifest"
+}
+
+get_remote_sha() {
+    local filename="$1" api_json="$2" manifest_json="$3"
+    local sha=""
+    if command -v jq >/dev/null 2>&1; then
+        [ -n "$api_json" ] && sha=$(echo "$api_json" | jq -r --arg f "$filename" '.[] | select(.name==$f) | .sha // empty' 2>/dev/null)
+        if [ -z "$sha" ] && [ -n "$manifest_json" ]; then
+            sha=$(echo "$manifest_json" | jq -r --arg f "$filename" '.[] | select(.name == $f) | .sha // empty' 2>/dev/null | head -1)
+        fi
+    else
+        if [ -n "$api_json" ]; then
+            sha=$(echo "$api_json" | grep -A5 "\"name\": \"$filename\"" | sed -n 's/.*"sha"[[:space:]]*:[[:space:]]*"\([a-f0-9]*\)".*/\1/p' | head -1)
+        fi
+        if [ -z "$sha" ] && [ -n "$manifest_json" ]; then
+            sha=$(printf '%s' "$manifest_json" | tr '\n' ' ' | sed -n "s/.*\"name\"[[:space:]]*:[[:space:]]*\"$filename\".*\"sha\"[[:space:]]*:[[:space:]]*\"\([a-fA-F0-9]*\)\".*/\1/p" | head -1)
+        fi
+    fi
+    echo "$sha"
+}
+
+download_with_cache() {
+    local rel="$1" dest="$2" label="${3:-$1}" remote_sha="${4:-}"
+    local sha_file="${dest}.sha"
+    if [ -n "$remote_sha" ] && [ -f "$dest" ] && [ -f "$sha_file" ]; then
+        local cached_sha
+        cached_sha=$(cat "$sha_file")
+        if [ "$cached_sha" = "$remote_sha" ]; then
+            log OK "  (cached) $label"
+            return 0
+        fi
+    fi
+    download_with_fallback "$rel" "$dest" "$label" || return 1
+    [ -n "$remote_sha" ] && echo "$remote_sha" > "$sha_file"
+    return 0
+}
+
+ask() {
+    local prompt="$1" __var="$2" __val=""
+    if [ -r /dev/tty ]; then
+        read -rp "$prompt" __val </dev/tty
+    else
+        read -rp "$prompt" __val
+    fi
+    printf -v "$__var" '%s' "$__val"
+}
+
+STEAM_DIR=""
+GAME_DIR=""
+IS_FLATPAK_STEAM=0
+
+find_steam_dir() {
+    local candidates=(
+        "$HOME/.steam/steam"
+        "$HOME/.local/share/Steam"
+        "$HOME/.var/app/com.valvesoftware.Steam/data/Steam"
+        "$HOME/snap/steam/common/.local/share/Steam"
     )
-
-    if ($folders.Count -gt 0) {
-        foreach ($folder in $folders) {
-            $lines += "  • $folder"
-        }
-    } else {
-        $lines += "  $(T 'unstable_warning_none')"
-    }
-
-    $lines += ''
-    $lines += (T 'confirm_unstable')
-
-    $message = $lines -join [Environment]::NewLine
-    return [System.Windows.MessageBox]::Show(
-        $message,
-        (T 'unstable_warning_title'),
-        [System.Windows.MessageBoxButton]::YesNo,
-        [System.Windows.MessageBoxImage]::Warning
-    ) -eq 'Yes'
-}
-function Get-SystemLang {
-    $ui = [System.Globalization.CultureInfo]::CurrentUICulture.Name.ToLower()
-    if ($ui.StartsWith('ru')) { return 'ru' }
-    if ($ui.StartsWith('zh')) { return 'zh' }
-    return 'en'
-}
-function Set-LangBuiltin([string]$lang) {
-    $script:curLang = $lang
-    $script:L = if ($BUILTIN.ContainsKey($lang)) { $BUILTIN[$lang] } else { $BUILTIN['en'] }
-}
-function Find-SteamPath {
-    foreach ($h in 'HKCU:\Software\Valve\Steam','HKLM:\SOFTWARE\Valve\Steam','HKLM:\SOFTWARE\WOW6432Node\Valve\Steam') {
-        $prop = Get-ItemProperty $h -ErrorAction SilentlyContinue
-        $v = if ($null -ne $prop) { $prop.SteamPath } else { $null }
-        if ($v -and (Test-Path $v)) { return $v }
-    }
-    foreach ($d in "$env:ProgramFiles(x86)\Steam","$env:ProgramFiles\Steam") { if (Test-Path $d) { return $d } }
-    return $null
-}
-function Find-StellarisPath([string]$steamPath) {
-    if (-not $steamPath) { return $null }
-    $roots = @($steamPath)
-    $vdf = Join-Path $steamPath 'steamapps\libraryfolders.vdf'
-    if (Test-Path $vdf) {
-        [regex]::Matches((Get-Content $vdf -Raw -ErrorAction SilentlyContinue), '"path"\s+"([^"]+)"') | ForEach-Object {
-            $p = $_.Groups[1].Value -replace '\\\\','\'
-            if (Test-Path $p) { $roots += $p }
-        }
-    }
-    foreach ($r in $roots) { $c = Join-Path $r 'steamapps\common\Stellaris'; if (Test-Path $c) { return $c } }
-    return $null
-}
-function Get-InstallStatus([string]$gp) {
-    if ([string]::IsNullOrWhiteSpace($gp)) { return 'not_found' }
-    try {
-        if (-not (Test-Path (Join-Path $gp 'stellaris.exe'))) { return 'not_found' }
-        if (Test-Path (Join-Path $gp 'cream_api.ini'))        { return 'installed' }
-        return 'not_installed'
-    } catch { return 'not_found' }
-}
-function Start-PSRunspace([scriptblock]$scr, [hashtable]$vars) {
-    $rs = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace()
-    $rs.ApartmentState = [System.Threading.ApartmentState]::STA
-    $rs.ThreadOptions  = [System.Management.Automation.Runspaces.PSThreadOptions]::UseNewThread
-    $rs.Open()
-    foreach ($kv in $vars.GetEnumerator()) { $rs.SessionStateProxy.SetVariable($kv.Key, $kv.Value) }
-    $ps = [System.Management.Automation.PowerShell]::Create()
-    $ps.Runspace = $rs; $ps.AddScript($scr) | Out-Null; $ps.BeginInvoke() | Out-Null
+    for c in "${candidates[@]}"; do
+        if [ -d "$c/steamapps" ]; then
+            STEAM_DIR="$c"
+            [[ "$c" == *".var/app/com.valvesoftware.Steam"* ]] && IS_FLATPAK_STEAM=1
+            [[ "$c" == *"snap/steam"* ]] && IS_FLATPAK_STEAM=1
+            return 0
+        fi
+    done
+    return 1
 }
 
-$BG_COMMON = {
-    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-    function _Log([string]$msg, [string]$lvl='INFO') {
-        $_Q.Enqueue([pscustomobject]@{ t='log'; msg="[$(Get-Date -Format 'HH:mm:ss')] $msg"; lvl=$lvl })
-    }
-    function _Http([string]$url) {
-        $wc = [System.Net.WebClient]::new(); $wc.Headers.Add('User-Agent','StellarisDLCUnlocker-PS/1.0')
-        try { return $wc.DownloadString($url) } finally { $wc.Dispose() }
-    }
-    function _Json([string]$url) { return (_Http $url) | ConvertFrom-Json }
+find_game_dir() {
+    [ -z "$STEAM_DIR" ] && return 1
+    local lib_vdf="$STEAM_DIR/steamapps/libraryfolders.vdf"
+    local libs=("$STEAM_DIR")
 
-    function _DownloadFile([string]$url, [string]$dest, [string]$label) {
-        $req = [System.Net.HttpWebRequest]::Create($url)
-        $req.UserAgent = 'Mozilla/5.0'
-        $req.Timeout   = 30000
-        $resp      = $req.GetResponse()
-        $total     = $resp.ContentLength
-        $stream    = $resp.GetResponseStream()
-        $fs        = [System.IO.File]::OpenWrite($dest)
-        $buf       = New-Object byte[] 65536
-        $downloaded = 0L
-        $startT    = [DateTime]::Now
-        try {
-            while ($true) {
-                $read = $stream.Read($buf, 0, $buf.Length)
-                if ($read -le 0) { break }
-                $fs.Write($buf, 0, $read)
-                $downloaded += $read
-                $el  = ([DateTime]::Now - $startT).TotalSeconds
-                $spd = if ($el -gt 0) { [Math]::Round($downloaded/1MB/$el,1) } else { 0 }
-                $pct = if ($total -gt 0) { [Math]::Min(100,[int]($downloaded*100/$total)) } else { 0 }
-                $_Q.Enqueue([pscustomobject]@{ t='progress'; pfile=$pct; speed="${spd} MB/s"; cur=$label })
-            }
-        } finally { $fs.Close(); $stream.Close(); $resp.Close() }
-    }
+    if [ -f "$lib_vdf" ]; then
+        while IFS= read -r p; do
+            [ -n "$p" ] && libs+=("$p")
+        done < <(sed -n 's/.*"path"[[:space:]]*"\([^"]*\)".*/\1/p' "$lib_vdf" 2>/dev/null)
+    fi
 
-    function _GetLauncherBase {
-        $h   = "C:\Users\$env:USERNAME"
-        $reg = try { (Get-ItemProperty 'HKCU:\Software\Paradox Interactive\Paradox Launcher v2' -ErrorAction Stop).LauncherInstallation } catch { $null }
-        if ($reg -and [System.IO.Path]::GetPathRoot($reg+'') -ne $reg -and (Test-Path $reg)) { return $reg }
-        return "$h\AppData\Local\Programs\Paradox Interactive\launcher"
-    }
-    function _GetLauncherDataFolders {
-        $h   = "C:\Users\$env:USERNAME"
-        $lp2 = try { (Get-ItemProperty 'HKCU:\Software\Paradox Interactive\Paradox Launcher v2' -ErrorAction Stop).LauncherPathFolder } catch { $null }
-        if (-not $lp2 -or [System.IO.Path]::GetPathRoot($lp2+'') -eq $lp2) { $lp2 = "$h\AppData\Local\Paradox Interactive" }
-        return @($lp2, "$h\AppData\Roaming\Paradox Interactive", "$h\AppData\Roaming\paradox-launcher-v2")
-    }
+    for lib in "${libs[@]}"; do
+        local candidate="$lib/steamapps/common/Stellaris"
+        if [ -d "$candidate" ]; then
+            GAME_DIR="$candidate"
+            return 0
+        fi
+    done
+    return 1
 }
 
-$INIT_SCRIPT = [scriptblock]::Create($BG_COMMON.ToString() + @'
+is_native_build() {
+    local bin="$GAME_DIR/stellaris"
+    [ -f "$bin" ] || return 1
+    if command -v file >/dev/null 2>&1; then
+        file "$bin" 2>/dev/null | grep -qi "ELF" && return 0
+    fi
+    local magic
+    magic=$(head -c4 "$bin" 2>/dev/null | od -An -tx1 | tr -d ' \n')
+    [ "$magic" = "7f454c46" ]
+}
 
-    _Log "Fetching DLC list from GitHub..."
-    $dlc = $null
-    try { $dlc = _Json $_GDLC; _Log "DLC data loaded from GitHub." 'OK' }
-    catch {
-        _Log "GitHub DLC failed, trying jsDelivr..." 'WARN'
-        try { $dlc = _Json $_GDLC_FALL; _Log "DLC data loaded from jsDelivr." 'OK' }
-        catch { _Log "Both GitHub and jsDelivr failed for DLC data." 'ERROR' }
-    }
-    if ($dlc) { $_Q.Enqueue([pscustomobject]@{ t='dlc_data'; data=$dlc }) }
+resolve_steam_dir() {
+    if [ -n "$STEAM_DIR" ]; then
+        return 0
+    fi
+    if find_steam_dir; then
+        return 0
+    fi
+    while true; do
+        ask "$(t enter_steam_path)" manual
+        [ -z "$manual" ] && return 1
+        manual="${manual%/}"
+        if [ -d "$manual/steamapps" ]; then
+            STEAM_DIR="$manual"
+            [[ "$manual" == *".var/app/com.valvesoftware.Steam"* || "$manual" == *"flatpak"* || "$manual" == *"snap/steam"* ]] && IS_FLATPAK_STEAM=1
+            return 0
+        fi
+        log ERROR "$(t invalid_steam_path)"
+    done
+}
 
-    if ($dlc -and -not [string]::IsNullOrWhiteSpace($_GAMEPATH) -and (Test-Path (Join-Path $_GAMEPATH 'stellaris.exe'))) {
-        _Log "Checking file integrity via hashes.json..."
-        try {
-            $hashJson = $null
-            try { $hashJson = _Json $_GHASH }
-            catch { _Log "GitHub hashes failed, trying jsDelivr..." 'WARN'; $hashJson = _Json $_GHASH_FALL }
+resolve_game_dir() {
+    if find_game_dir; then
+        return 0
+    fi
+    while true; do
+        ask "$(t enter_game_path)" manual
+        [ -z "$manual" ] && return 1
+        manual="${manual%/}"
+        if [ -d "$manual" ]; then
+            GAME_DIR="$manual"
+            return 0
+        fi
+        log ERROR "$(t invalid_game_path)"
+    done
+}
 
-            $out = @()
-            $md5 = [System.Security.Cryptography.MD5]::Create()
-            foreach ($prop in $hashJson.PSObject.Properties) {
-                $relPath = $prop.Name -replace '/','\'
-                $expected = $prop.Value
-                $fld = ($relPath -split '\\')[0]
-                $loc = Join-Path $_GAMEPATH "dlc\$relPath"
+is_steam_running() {
+    pgrep -x steam >/dev/null 2>&1 && return 0
+    pgrep -f "com.valvesoftware.Steam" >/dev/null 2>&1 && return 0
+    return 1
+}
 
-                if (Test-Path $loc) {
-                    $s = [System.IO.File]::OpenRead($loc)
-                    $h = ([System.BitConverter]::ToString($md5.ComputeHash($s)) -replace '-','').ToLower()
-                    $s.Dispose()
-                    if ($h -ne $expected -and $fld -notin $out) {
-                        $out += $fld
-                        _Log "  [$fld] Hash mismatch: $relPath" 'WARN'
-                    }
-                } elseif ($fld -notin $out) {
-                    $out += $fld
-                    _Log "  [$fld] Missing file: $relPath" 'WARN'
-                }
-            }
-            $md5.Dispose()
-            $_Q.Enqueue([pscustomobject]@{ t='outdated'; folders=$out })
-            _Log "Integrity check done. Outdated/Missing DLCs: $($out.Count)." 'OK'
-        } catch { _Log "Integrity check failed: $($_.Exception.Message)" 'WARN' }
-    }
+close_steam() {
+    log INFO "$(t steam_closing)"
+    if [ "$IS_FLATPAK_STEAM" = 1 ] && command -v flatpak >/dev/null 2>&1; then
+        flatpak kill com.valvesoftware.Steam >/dev/null 2>&1
+    fi
+    command -v steam >/dev/null 2>&1 && steam -shutdown >/dev/null 2>&1 &
+    pkill -x steam >/dev/null 2>&1
 
-    _Log "Checking GitHub connection..."
-    $ghOk = $false
-    try { _Http 'https://api.github.com/repos/seuyh/stellaris-dlc-unlocker' | Out-Null; $ghOk=$true; _Log "GitHub: reachable." 'OK' }
-    catch { _Log "GitHub unreachable: $($_.Exception.Message)" 'WARN' }
-    $_Q.Enqueue([pscustomobject]@{ t='dot_gh'; ok=$ghOk })
+    local waited=0
+    while is_steam_running && [ "$waited" -lt 15 ]; do
+        sleep 1
+        waited=$((waited+1))
+    done
 
-    $srvOk = $false
-    if ($_SERVERURL -and $_ALTLAUNCHERS.Count -gt 0) {
-        _Log "Checking server connection..."
-        try {
-            $req = [System.Net.WebRequest]::Create("https://$_SERVERURL/unlocker/$($_ALTLAUNCHERS[0])")
-            $req.Method = "HEAD"
-            $req.Timeout = 3000
-            $resp = $req.GetResponse()
-            $resp.Close()
-            $srvOk = $true
-            _Log "Server: reachable." 'OK'
-        } catch { _Log "Server unreachable: $($_.Exception.Message)" 'WARN' }
-    }
-    $_Q.Enqueue([pscustomobject]@{ t='dot_srv'; ok=$srvOk })
-    _Log "Initialization complete." 'OK'
-    $_Q.Enqueue([pscustomobject]@{ t='init_done' })
-'@)
+    if is_steam_running; then
+        pkill -9 -x steam >/dev/null 2>&1
+        sleep 1
+    fi
 
-$INSTALL_SCRIPT = [scriptblock]::Create($BG_COMMON.ToString() + @'
-    function _FileLog([string]$msg, [string]$lvl='INFO') {
-        try { Add-Content -Path $_LOG_FILE -Value "[$(Get-Date -Format 'HH:mm:ss')][$lvl] $msg" -Encoding UTF8 -ErrorAction SilentlyContinue } catch {}
-    }
-    try {
-    _Log "▶ Installation started."
-    _Log "  Game folder: $_GAMEPATH"
-    _Log "  Server: $_SERVERURL"
-    _FileLog "▶ Installation started. Game: $_GAMEPATH  Server: $_SERVERURL"
+    if is_steam_running; then
+        log ERROR "$(t steam_close_fail)"
+        return 1
+    fi
+    log OK "$(t steam_close_ok)"
+    return 0
+}
 
-    foreach ($p in @('stellaris','Paradox Launcher')) {
-        try { Get-Process -Name $p -ErrorAction Stop | Stop-Process -Force; _Log "  Killed process: $p" 'WARN' } catch {}
-    }
+ensure_steam_closed() {
+    if ! is_steam_running; then
+        return 0
+    fi
+    ask "$(t steam_running_prompt)" ans
+    [ -z "$ans" ] && ans="y"
+    if [[ "$ans" =~ ^[yYдД]$ ]]; then
+        close_steam || return 1
+        return 0
+    fi
+    log WARN "$(t abort_steam_running)"
+    return 1
+}
 
-    _Log "  Removing stellaris.exe compatibility flags..."
-    try {
-        $regPath = 'HKCU:\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers'
-        $exePath = Join-Path $_GAMEPATH 'stellaris.exe'
-        if (Test-Path $regPath) {
-            $prop = Get-ItemProperty -Path $regPath -ErrorAction SilentlyContinue
-            if ($prop -and $prop.PSObject.Properties.Name -contains $exePath) {
-                Remove-ItemProperty -Path $regPath -Name $exePath -Force -ErrorAction SilentlyContinue
-                _Log "  Compat flags removed." 'OK'
-            } else { _Log "  No compat flags found on stellaris.exe." }
-        }
-    } catch { _Log "  Could not remove compat flags: $($_.Exception.Message)" 'WARN' }
+DLC_DATA_JSON=""
 
-    if ($_FULL) {
-        _Log "  Full reinstall: removing Paradox Interactive Stellaris documents..." 'WARN'
-        $doc = "C:\Users\$env:USERNAME\Documents\Paradox Interactive\Stellaris"
-        if (Test-Path $doc) { Remove-Item $doc -Recurse -Force; _Log "  Removed: $doc" 'OK' }
-        $dd = Join-Path $_GAMEPATH 'dlc'
-        if (Test-Path $dd) { Remove-Item $dd -Recurse -Force; _Log "  Removed dlc\ folder." 'OK' }
-    }
+fetch_dlc_data() {
+    log INFO "$(t fetching_dlc_list)"
+    DLC_DATA_JSON=$(http_get "$GITHUB_DLC_URL" 2>/dev/null) || true
+    if [ -z "$DLC_DATA_JSON" ]; then
+        log WARN "GitHub failed, trying jsDelivr..."
+        DLC_DATA_JSON=$(http_get "$JSDELIVR_DLC_URL" 2>/dev/null) || true
+    fi
+    if [ -z "$DLC_DATA_JSON" ]; then
+        log ERROR "$(t dlc_list_fail)"
+        return 1
+    fi
+    log OK "$(t dlc_list_ok)"
+    return 0
+}
 
-    _Log "  Checking for incompatible Sandbox launcher..."
-    $sandboxReg = 'HKCU:\Software\Paradox Interactive\Paradox Launcher v2 Sandbox'
-    if (Test-Path $sandboxReg) {
-        _Log "  Sandbox launcher registry key found. Cleaning up..." 'WARN'
-        $sbPath = try { (Get-ItemProperty $sandboxReg -ErrorAction Stop).LauncherInstallation } catch { $null }
+dlc_folders() {
+    if command -v jq >/dev/null 2>&1; then
+        echo "$DLC_DATA_JSON" | jq -r '.[].dlc_folder // empty'
+    else
+        echo "$DLC_DATA_JSON" | grep -oE '"dlc_folder"[[:space:]]*:[[:space:]]*"[^"]*"' \
+            | sed -E 's/^"dlc_folder"[[:space:]]*:[[:space:]]*"([^"]*)"$/\1/'
+    fi
+}
 
-        $sbFiles = @(Get-ChildItem $_GAMEPATH -File -ErrorAction SilentlyContinue | Where-Object {
-            $_.Name -match 'sandbox' -and ($_.Extension -ieq '.msi' -or $_.Extension -ieq '.exe')
-        })
-        foreach ($sbFile in $sbFiles) {
-            _Log "    Uninstalling Sandbox file: $($sbFile.Name)"
-            if ($sbFile.Extension -ieq '.msi') {
-                $psiSb = [System.Diagnostics.ProcessStartInfo]::new('msiexec.exe', "/uninstall `"$($sbFile.FullName)`" /quiet /norestart")
-            } else {
-                $psiSb = [System.Diagnostics.ProcessStartInfo]::new($sbFile.FullName, "/uninstall /quiet /norestart")
-            }
-            $psiSb.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Hidden; $psiSb.CreateNoWindow = $true
-            $procSb = [System.Diagnostics.Process]::Start($psiSb); $procSb.WaitForExit()
-            _Log "    Uninstall exit code: $($procSb.ExitCode)"
+dlc_entries() {
+    if command -v jq >/dev/null 2>&1; then
+        echo "$DLC_DATA_JSON" | jq -r '.[] | select(.dlc_folder != null and .dlc_folder != "") | "\(.dlc_folder)\t\(if (.unstable // false) then 1 else 0 end)\t\(.dlc_name // .name // .dlc_folder)"'
+    elif command -v python3 >/dev/null 2>&1; then
+        printf '%s\n' "$DLC_DATA_JSON" | python3 -c 'import json,sys; data=json.load(sys.stdin); [print("{}\t{}\t{}".format(x.get("dlc_folder",""), int(bool(x.get("unstable",False))), str(x.get("dlc_name") or x.get("name") or x.get("dlc_folder","")))) for x in data if x.get("dlc_folder")]'
+    else
+        dlc_folders | while IFS= read -r f; do [ -n "$f" ] && printf '%s\t0\t%s\n' "$f" "$f"; done
+    fi
+}
 
-            try {
-                $newName = $sbFile.Name -replace '(?i)\.(msi|exe)$', '.bak'
-                Rename-Item -Path $sbFile.FullName -NewName $newName -Force
-                _Log "    Renamed $($sbFile.Name) to .bak" 'OK'
-            } catch { _Log "    Failed to rename $($sbFile.Name)" 'WARN' }
-        }
+fetch_creamlinux() {
+    local dest_dir="$CACHE_DIR/$CREAMLINUX_SUBDIR"
+    mkdir -p "$dest_dir"
+    log INFO "$(t fetching_creamlinux)"
 
-        if ($sbPath -and (Test-Path $sbPath)) {
-            try { Remove-Item $sbPath -Recurse -Force; _Log "    Removed Sandbox folder: $sbPath" 'OK' }
-            catch { _Log "    Could not remove Sandbox folder: $sbPath" 'WARN' }
-        }
-        try { Remove-Item $sandboxReg -Recurse -Force; _Log "    Removed Sandbox registry key." 'OK' } catch {}
-    } else {
-        _Log "  No Sandbox launcher detected." 'OK'
-    }
+    local api_json manifest_json
+    api_json=$(get_github_dir_shas "$CREAMLINUX_SUBDIR")
+    manifest_json=$(get_manifest_shas "$CREAMLINUX_SUBDIR")
 
-    $altPath = $null
-    if ($_ALT -and $_ALTNAME -and $_SERVERURL) {
-        _Log "⬇ Downloading alternative launcher..."
-        $altPath = Join-Path $_CACHE_DIR $_ALTNAME
-        if (-not (Test-Path $altPath)) {
-            _DownloadFile "https://$_SERVERURL/unlocker/$_ALTNAME" $altPath $_ALTNAME
-            _Log "  Alt launcher downloaded." 'OK'
-        } else { _Log "  Alt launcher cached: $_ALTNAME" 'OK' }
-    }
+    local ok=1
+    for f in "${CREAMLINUX_FILES[@]}"; do
+        local remote_sha
+        remote_sha=$(get_remote_sha "$f" "$api_json" "$manifest_json")
+        download_with_cache "$CREAMLINUX_SUBDIR/$f" "$dest_dir/$f" "$f" "$remote_sha" || ok=0
+    done
 
-    New-Item -ItemType Directory -Path (Join-Path $_GAMEPATH 'dlc') -Force | Out-Null
+    if [ "$ok" -eq 1 ]; then
+        log OK "$(t creamlinux_ok)"
+        return 0
+    fi
+    return 1
+}
 
-    _Log "⬇ Syncing creamapi files from repo..."
-    $steamCache  = Join-Path $_CACHE_DIR 'creamapi_steam_files'
-    $launchCache = Join-Path $_CACHE_DIR 'creamapi_launcher_files'
+copy_creamlinux_to_game() {
+    local src_dir="$CACHE_DIR/$CREAMLINUX_SUBDIR"
+    log INFO "$(t copying_files)"
+    for f in cream.sh lib32Creamlinux.so lib64Creamlinux.so; do
+        if [ -f "$src_dir/$f" ]; then
+            cp -f "$src_dir/$f" "$GAME_DIR/$f"
+        else
+            log WARN "Missing in CreamLinux package: $f"
+        fi
+    done
+    chmod +x "$GAME_DIR/cream.sh" 2>/dev/null
+    log OK "CreamLinux files copied to: $GAME_DIR"
+}
 
-    $fallbackFiles = @{
-        'creamapi_steam_files' = @('Emulator64.dll', 'LinkNeverDie_Com_64.dll', 'SWLoader.txt', 'SWconfig.ini', 'cream_api.ini', 'steam_api64_org_game.dll', 'steam_api64_org_launcher.dll')
-        'creamapi_launcher_files' = @('cream_api.ini', 'sdkencryptedappticket64.dll', 'steam_api64.dll', 'steam_api64_o.dll')
-    }
+update_cream_ini() {
+    local ini_path="$GAME_DIR/cream_api.ini"
+    local cached_ini="$CACHE_DIR/$CREAMLINUX_SUBDIR/cream_api.ini"
 
-    foreach ($pair in @(@{sub='creamapi_steam_files';dest=$steamCache},@{sub='creamapi_launcher_files';dest=$launchCache})) {
-        New-Item -ItemType Directory -Path $pair.dest -Force | Out-Null
-        $useJsDelivr = $false
+    if [ -f "$cached_ini" ]; then
+        cp -f "$cached_ini" "$ini_path"
+        sed -i 's/\r$//' "$ini_path"
+    else
+        : > "$ini_path"
+    fi
 
-        try {
-            $wc2 = [System.Net.WebClient]::new(); $wc2.Headers.Add('User-Agent','StellarisDLCUnlocker-PS/1.0')
-            $items = ($wc2.DownloadString("$_ORIGIN_API/$($pair.sub)") | ConvertFrom-Json)
-            foreach ($item in $items) {
-                if ($item.type -eq 'file') {
-                    $dest2 = Join-Path $pair.dest $item.name
-                    $hashFile = "$dest2.sha"
-                    if (-not ((Test-Path $dest2) -and (Test-Path $hashFile) -and ((Get-Content $hashFile -Raw).Trim() -eq $item.sha))) {
-                        $wc3 = [System.Net.WebClient]::new(); $wc3.Headers.Add('User-Agent','StellarisDLCUnlocker-PS/1.0')
-                        $wc3.DownloadFile($item.download_url, $dest2); $wc3.Dispose()
-                        $item.sha | Out-File -FilePath $hashFile -Encoding ascii -Force
-                        _Log "  OK (GitHub): $($item.name)" 'OK'
-                    }
-                }
-            }
-            $wc2.Dispose()
-        } catch {
-            _Log "  GitHub API timeout/error, switching to jsDelivr for $($pair.sub)..." 'WARN'
-            $useJsDelivr = $true
-        }
+    log INFO "$(t updating_ini)"
+    local info
+    info=$(http_get "$STEAMCMD_API/$APPID" 2>/dev/null) || true
+    if [ -z "$info" ]; then
+        log WARN "$(t ini_skip)"
+        return 0
+    fi
 
-        if ($useJsDelivr) {
-            $baseUrl = "https://cdn.jsdelivr.net/gh/seuyh/stellaris-dlc-unlocker@main/$($pair.sub)"
+    local csv
+    if command -v jq >/dev/null 2>&1; then
+        csv=$(echo "$info" | jq -r ".data[\"$APPID\"].extended.listofdlc // empty")
+    else
+        csv=$(echo "$info" | sed -n 's/.*"listofdlc"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+    fi
+    if [ -z "$csv" ]; then
+        log WARN "$(t ini_skip)"
+        return 0
+    fi
 
-            $manifest = $null
-            try {
-                $wc4 = [System.Net.WebClient]::new()
-                $wc4.Headers.Add('User-Agent','StellarisDLCUnlocker-PS/1.0')
-                $manifest = ($wc4.DownloadString("$baseUrl/manifest.json") | ConvertFrom-Json)
-                $wc4.Dispose()
-            } catch {
-                _Log "  No manifest.json via jsDelivr for $($pair.sub), will re-download all." 'WARN'
-            }
+    if [ -s "$ini_path" ] && [ -n "$(tail -c1 "$ini_path")" ]; then
+        printf '\n' >> "$ini_path"
+    fi
 
-            foreach ($f in $fallbackFiles[$pair.sub]) {
-                $dest2    = Join-Path $pair.dest $f
-                $hashFile = "$dest2.sha"
+    local added=0
+    local pending=()
+    IFS=',' read -ra ids <<< "$csv"
+    for id in "${ids[@]}"; do
+        id="$(echo "$id" | xargs)"
+        [ -z "$id" ] && continue
+        grep -q "^$id " "$ini_path" 2>/dev/null && continue
+        pending+=("$id")
+    done
 
-                $remoteSha   = if ($manifest) { ($manifest | Where-Object { $_.name -eq $f }).sha } else { $null }
-                $needDownload = $true
-                if ($remoteSha -and (Test-Path $dest2) -and (Test-Path $hashFile) -and
-                    ((Get-Content $hashFile -Raw).Trim() -eq $remoteSha)) {
-                    $needDownload = $false
-                }
+    local total=${#pending[@]}
+    local current=0
+    for id in "${pending[@]}"; do
+        current=$((current+1))
+        printf "\r${C_DIM}$(t fetching_dlc_info) [%d/%d] %s...${C_RESET}      " "$current" "$total" "$id"
+        local name="$id"
+        local dlc_info
+        dlc_info=$(http_get_fast "$STEAMCMD_API/$id" 2>/dev/null) || true
+        if [ -n "$dlc_info" ]; then
+            if command -v jq >/dev/null 2>&1; then
+                local n
+                n=$(echo "$dlc_info" | jq -r ".data[\"$id\"].common.name // empty")
+                [ -n "$n" ] && name="$n"
+            else
+                local n
+                n=$(echo "$dlc_info" | sed -n 's/.*"name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
+                [ -n "$n" ] && name="$n"
+            fi
+        fi
+        echo "$id = $name" >> "$ini_path"
+        added=$((added+1))
+    done
 
-                if ($needDownload) {
-                    try {
-                        $wc3 = [System.Net.WebClient]::new()
-                        $wc3.Headers.Add('User-Agent','StellarisDLCUnlocker-PS/1.0')
-                        $wc3.DownloadFile("$baseUrl/$f", $dest2)
-                        $wc3.Dispose()
-                        if ($remoteSha) { $remoteSha | Out-File -FilePath $hashFile -Encoding ascii -Force }
-                        _Log "  OK (jsDelivr): $f" 'OK'
-                    } catch {
-                        _Log "  Failed to download via jsDelivr: $f" 'ERROR'
-                    }
-                } else {
-                    _Log "  Cached (jsDelivr): $f" 'OK'
-                }
-            }
-        }
-    }
-    _Log "⬇ Syncing creamapi_launcher_files from repo... done."
+    [ "$added" -gt 0 ] && echo ""
 
-    _Log "🔄 Updating cream_api.ini via steamcmd..."
-    foreach ($iniPath in @((Join-Path $steamCache 'cream_api.ini'),(Join-Path $launchCache 'cream_api.ini'))) {
-        if (-not (Test-Path $iniPath)) { continue }
-        try {
-            $req = [System.Net.HttpWebRequest]::Create("$_STEAMCMD_API/$_APPID")
-            $req.Timeout = 10000
-            $req.ReadWriteTimeout = 10000
-            $resp = $req.GetResponse()
-            $stream = $resp.GetResponseStream()
-            $reader = [System.IO.StreamReader]::new($stream)
-            $data = ($reader.ReadToEnd() | ConvertFrom-Json)
-            $reader.Dispose(); $stream.Dispose(); $resp.Dispose()
+    if [ "$added" -gt 0 ]; then
+        log OK "$(t ini_updated) +$added"
+    fi
+}
 
-            $csv = $data.data."$_APPID".extended.listofdlc
-            if ($csv) {
-                $exist = Get-Content $iniPath -Raw
-                $fs = [System.IO.File]::Open($iniPath,[System.IO.FileMode]::Append,[System.IO.FileAccess]::Write)
-                $sw = [System.IO.StreamWriter]::new($fs,[System.Text.Encoding]::UTF8); $added = 0
-                if ($exist -and -not $exist.EndsWith("`n")) { $sw.WriteLine() }
+DLC_HASHES_JSON=""
 
-                foreach ($id in ($csv -split ',')) {
-                    $id = $id.Trim(); if (-not $id -or $exist -match $id) { continue }
-                    $name = $id
-                    try {
-                        $req2 = [System.Net.HttpWebRequest]::Create("$_STEAMCMD_API/$id")
-                        $req2.Timeout = 3000; $req2.ReadWriteTimeout = 3000
-                        $resp2 = $req2.GetResponse()
-                        $reader2 = [System.IO.StreamReader]::new($resp2.GetResponseStream())
-                        $name = ($reader2.ReadToEnd() | ConvertFrom-Json).data."$id".common.name
-                        $reader2.Dispose(); $resp2.Close()
-                    } catch {}
-                    $sw.WriteLine("$id = $name"); $added++
-                }
-                $sw.Dispose(); $fs.Dispose()
-                if ($added -gt 0) { _Log "  cream_api.ini updated: +$added DLC." 'OK' }
-            }
-        } catch {
-            _Log "  SteamCMD is currently unavailable, skipped update." 'WARN'
-        }
-    }
+fetch_dlc_hashes() {
+    [ -n "$DLC_HASHES_JSON" ] && return 0
+    DLC_HASHES_JSON=$(http_get "$GITHUB_HASHES_URL" 2>/dev/null) || true
+    if [ -z "$DLC_HASHES_JSON" ]; then
+        DLC_HASHES_JSON=$(http_get "$JSDELIVR_HASHES_URL" 2>/dev/null) || true
+    fi
+    [ -n "$DLC_HASHES_JSON" ]
+}
 
-    $dlcDir = Join-Path $_GAMEPATH 'dlc'; $queue = @(); $total = 0
-    foreach ($dlc in $_DLCDATA) {
-        $f = $dlc.dlc_folder; if (-not $f) { continue }
-        $isUnstable = ($dlc.PSObject.Properties.Name -contains 'unstable') -and [bool]$dlc.unstable
-        if ($isUnstable -and -not $_INSTALL_UNSTABLE) {
-            _Log "  Skipping unstable DLC: $($dlc.dlc_name) [$f]" 'WARN'
+dlc_hash_entries() {
+    if command -v jq >/dev/null 2>&1; then
+        echo "$DLC_HASHES_JSON" | jq -r 'to_entries[] | "\(.key)\t\(.value)"'
+    else
+        echo "$DLC_HASHES_JSON" | grep -oE '"[^"]+"[[:space:]]*:[[:space:]]*"[a-fA-F0-9]{32}"' \
+            | sed -E 's/^"([^"]+)"[[:space:]]*:[[:space:]]*"([a-fA-F0-9]{32})"$/\1\t\2/'
+    fi
+}
+
+mark_stale_dlc_folders() {
+    local dlc_dir="$1"
+    local install_unstable="${2:-0}"
+    fetch_dlc_hashes || { log WARN "$(t hashes_skip)"; return; }
+
+    declare -A expected_hash=()
+    while IFS=$'\t' read -r relpath md5; do
+        [ -n "$relpath" ] && expected_hash["$relpath"]="$md5"
+    done < <(dlc_hash_entries)
+
+    [ ${#expected_hash[@]} -eq 0 ] && return
+
+    local unstable_folders=()
+    declare -A unstable_map=()
+    if [ "$install_unstable" -ne 1 ]; then
+        local entry_folder entry_unstable entry_name
+        while IFS=$'\t' read -r entry_folder entry_unstable entry_name; do
+            [ -n "$entry_folder" ] || continue
+            if [ "$entry_unstable" = "1" ]; then
+                unstable_map["$entry_folder"]=1
+            fi
+        done < <(dlc_entries)
+    fi
+
+    local stale_folders=()
+    local key
+    for key in "${!expected_hash[@]}"; do
+        local folder="${key%%/*}"
+
+        if [ "$install_unstable" -ne 1 ] && [ "${unstable_map[$folder]:-0}" = "1" ]; then
             continue
-        }
-        $total++
-        $zip = Join-Path $dlcDir "$f.zip"; $dir = Join-Path $dlcDir $f
-        if (Test-Path $dir) {
-            if ($f -in $_OUTDATED) {
-                _Log "  Removing outdated DLC for re-download: $f" 'WARN'
-                Remove-Item $dir -Recurse -Force
-            } else { continue }
-        }
-        if (Test-Path $zip) { try { [System.IO.Compression.ZipFile]::OpenRead($zip).Dispose(); continue } catch { Remove-Item $zip -Force } }
-        $queue += @{ folder=$f; zip=$zip; url="https://$_SERVERURL/unlocker/$f.zip" }
-    }
+        fi
 
-    _Log "📦 To download: $($queue.Count) of $total DLC"
-    $doneD = 0
-    foreach ($item in $queue) {
-        _Log "⬇ [$($doneD+1)/$($queue.Count)] $($item.folder)"
-        $_Q.Enqueue([pscustomobject]@{ t='cur'; text=$item.folder })
-        _DownloadFile $item.url $item.zip $item.folder
-        $doneD++
-        $_Q.Enqueue([pscustomobject]@{ t='pbar'; val=[Math]::Round($doneD/$queue.Count*100) })
-        _Log "  Downloaded: $($item.folder)" 'OK'
-    }
+        local already=0
+        local sf
+        for sf in "${stale_folders[@]:-}"; do
+            [ "$sf" = "$folder" ] && already=1 && break
+        done
+        [ "$already" -eq 1 ] && continue
+        [ -d "$dlc_dir/$folder" ] || continue
 
-    _Log "📂 Unpacking archives..."
-    foreach ($z in (Get-ChildItem $dlcDir -Filter '*.zip' -ErrorAction SilentlyContinue)) {
-        try {
-            [System.IO.Compression.ZipFile]::ExtractToDirectory($z.FullName,$dlcDir)
-            Remove-Item $z.FullName -Force
-            _Log "  Unpacked: $($z.BaseName)" 'OK'
-        } catch { _Log "  Unzip error $($z.Name): $($_.Exception.Message)" 'ERROR' }
-    }
+        local localfile="$dlc_dir/$key"
+        if [ ! -f "$localfile" ]; then
+            stale_folders+=("$folder")
+            continue
+        fi
+        local actual
+        actual=$(md5sum "$localfile" 2>/dev/null | awk '{print $1}')
+        if [ "$actual" != "${expected_hash[$key]}" ]; then
+            stale_folders+=("$folder")
+        fi
+    done
 
-    if (-not $_SKIP) {
-        _Log "🔧 Reinstalling Paradox Launcher..."
+    for sf in "${stale_folders[@]}"; do
+        log WARN "$(t dlc_outdated) $sf"
+        rm -rf "$dlc_dir/$sf"
+    done
+}
 
-        $vk = {
-            $nums = [regex]::Matches($_.Name, '\d+') | ForEach-Object { $_.Value.PadLeft(6,'0') }
-            if ($nums.Count -eq 0) { '000000' } else { $nums -join '' }
-        }
+show_dlc_install_status() {
+    local dlc_dir="$GAME_DIR/dlc"
+    mkdir -p "$dlc_dir"
 
-        $installerPath  = $null
-        $installerFiles = @()
-        if ($altPath -and (Test-Path $altPath)) {
-            $installerPath = $altPath
-            _Log "  Using alt launcher: $(Split-Path $installerPath -Leaf)"
-        } else {
-            $installerFiles = @(Get-ChildItem $_GAMEPATH -File -ErrorAction SilentlyContinue | Where-Object {
-                $_.Name -match 'launcher.*installer' -and
-                $_.Name -notmatch 'sandbox' -and
-                ($_.Extension -ieq '.msi' -or $_.Extension -ieq '.exe')
-            })
-            if ($installerFiles.Count -gt 0) {
-                $installerPath = ($installerFiles | Sort-Object $vk -Descending)[0].FullName
-                _Log "  Installer selected (latest): $(Split-Path $installerPath -Leaf)"
-                if ($installerFiles.Count -gt 1) { _Log "  ($($installerFiles.Count) installer files found, using newest for install)" 'WARN' }
-            }
+    echo
+    echo -e "${C_BOLD}${C_WHITE}┌──────────────────────────────────────────────────────────────────┐${C_RESET}"
+    echo -e "${C_BOLD}${C_WHITE}│ $(t dlc_status_header)${C_RESET}"
+    echo -e "${C_BOLD}${C_WHITE}└──────────────────────────────────────────────────────────────────┘${C_RESET}"
+    echo
 
-            if (-not $installerPath -and $_ALTLAUNCHERS -and $_ALTLAUNCHERS.Count -gt 0 -and $_SERVERURL) {
-                _Log "  No valid installer in game folder. Downloading latest from server..." 'WARN'
-                $fallbackName = $_ALTLAUNCHERS[0]
-                $fallbackDest = Join-Path $_GAMEPATH $fallbackName
-                try {
-                    _DownloadFile "https://$_SERVERURL/unlocker/$fallbackName" $fallbackDest $fallbackName
-                    if (Test-Path $fallbackDest) {
-                        $installerPath = $fallbackDest
-                        _Log "  Fallback installer downloaded and saved to game folder: $fallbackName" 'OK'
+    local hashes_available=0
+    declare -A status_hash=()
+    if fetch_dlc_hashes; then
+        while IFS=$'\t' read -r relpath md5; do
+            [ -n "$relpath" ] && status_hash["$relpath"]="$md5"
+        done < <(dlc_hash_entries)
+        [ ${#status_hash[@]} -gt 0 ] && hashes_available=1
+    fi
+
+    local installed_count=0 missing_count=0 outdated_count=0 unstable_count=0
+    local folder unstable name
+    while IFS=$'\t' read -r folder unstable name; do
+        [ -n "$folder" ] || continue
+        [ -n "$name" ] || name="$folder"
+
+        local state="missing"
+        local state_icon="✗"
+        local state_color="$C_RED"
+
+        if [ -d "$dlc_dir/$folder" ]; then
+            state="installed"
+            state_icon="✓"
+            state_color="$C_GREEN"
+
+            if [ "$hashes_available" -eq 1 ]; then
+                local has_expected=0
+                local outdated=0 key localfile actual
+                for key in "${!status_hash[@]}"; do
+                    if [[ "$key" == "$folder/"* ]]; then
+                        has_expected=1
+                        localfile="$dlc_dir/$key"
+                        if [ ! -f "$localfile" ]; then
+                            outdated=1
+                            break
+                        fi
+                        actual=$(md5sum "$localfile" 2>/dev/null | awk '{print $1}')
+                        if [ "$actual" != "${status_hash[$key]}" ]; then
+                            outdated=1
+                            break
+                        fi
+                    fi
+                done
+                if [ "$has_expected" -eq 1 ] && [ "$outdated" -eq 1 ]; then
+                    state="outdated"
+                    state_icon="↻"
+                    state_color="$C_YELLOW"
+                fi
+            fi
+        fi
+
+        local unstable_mark=" "
+        if [ "$unstable" = "1" ]; then
+            unstable_mark="${C_MAGENTA}⚠${C_RESET} "
+            unstable_count=$((unstable_count+1))
+        fi
+
+        case "$state" in
+            installed) installed_count=$((installed_count+1)) ;;
+            missing) missing_count=$((missing_count+1)) ;;
+            outdated) outdated_count=$((outdated_count+1)) ;;
+        esac
+
+        printf "  %b%b%b %-48s\n" "$unstable_mark" "${state_color}${state_icon}${C_RESET}" "" "$name"
+    done < <(dlc_entries)
+
+    echo
+    echo -e "${C_DIM}$(t status_legend):${C_RESET} ${C_GREEN}✓${C_RESET} $(t status_installed)   ${C_RED}✗${C_RESET} $(t status_missing)   ${C_YELLOW}↻${C_RESET} $(t status_outdated)   ${C_MAGENTA}⚠${C_RESET} $(t status_unstable)"
+    echo
+    echo -e "  ${C_GREEN}✓ $installed_count${C_RESET}   ${C_RED}✗ $missing_count${C_RESET}   ${C_YELLOW}↻ $outdated_count${C_RESET}   ${C_MAGENTA}⚠ $unstable_count${C_RESET}"
+    echo
+}
+
+confirm_unstable_install() {
+    echo
+    echo -e "${C_BOLD}${C_YELLOW}╔══════════════════════════════════════════════════════════════════╗${C_RESET}"
+    printf "${C_BOLD}${C_YELLOW}║  ⚠  %-60s║${C_RESET}\n" "$(t unstable_warning_title)"
+    echo -e "${C_BOLD}${C_YELLOW}╠══════════════════════════════════════════════════════════════════╣${C_RESET}"
+    printf "${C_YELLOW}║  %-62s║${C_RESET}\n" "$(t unstable_warning_body)"
+    echo -e "${C_YELLOW}║  $(t unstable_warning_fix)${C_RESET}"
+
+    local found=0
+    while IFS=$'\t' read -r folder unstable name; do
+        [ -n "$folder" ] || continue
+        [ "$unstable" = "1" ] || continue
+        found=1
+        printf "${C_YELLOW}║    ${C_MAGENTA}•${C_RESET} ${C_WHITE}%s${C_RESET}\n" "$folder"
+    done < <(dlc_entries)
+
+    if [ "$found" -eq 0 ]; then
+        printf "${C_YELLOW}║    %s${C_RESET}\n" "$(t unstable_warning_none)"
+    fi
+
+    echo -e "${C_BOLD}${C_YELLOW}╚══════════════════════════════════════════════════════════════════╝${C_RESET}"
+    echo
+    local answer
+    ask "$(t unstable_warning_confirm)" answer
+    [[ "$answer" =~ ^[yYдД]$ ]]
+}
+download_dlc_content() {
+    local dlc_dir="$GAME_DIR/dlc"
+    mkdir -p "$dlc_dir"
+
+    mark_stale_dlc_folders "$dlc_dir" "$install_unstable"
+
+    local folders=()
+    while IFS=$'\t' read -r f unstable name; do
+        [ -n "$f" ] || continue
+        if [ "$unstable" = "1" ] && [ "$install_unstable" -ne 1 ]; then
+            log WARN "Skipping unstable DLC: $f"
+            continue
+        fi
+        folders+=("$f")
+    done < <(dlc_entries)
+
+    local total=${#folders[@]}
+    local queue=()
+    for f in "${folders[@]}"; do
+        local dir="$dlc_dir/$f"
+        local zip="$dlc_dir/$f.zip"
+        if [ -d "$dir" ]; then continue; fi
+        if [ -f "$zip" ]; then
+            unzip -tq "$zip" >/dev/null 2>&1 && continue
+            rm -f "$zip"
+        fi
+        queue+=("$f")
+    done
+
+    if [ ${#queue[@]} -eq 0 ]; then
+        log OK "$(t no_dlc_to_download)"
+        return 0
+    fi
+
+    log INFO "$(t to_download) ${#queue[@]} / $total"
+    local i=0
+    for f in "${queue[@]}"; do
+        i=$((i+1))
+        local url="https://$SERVER_URL/unlocker/$f.zip"
+        local dest="$dlc_dir/$f.zip"
+        echo
+        log INFO "[$i/${#queue[@]}] $f"
+        download_file "$url" "$dest" "$f" || continue
+    done
+
+    log INFO "$(t unpacking)"
+    for z in "$dlc_dir"/*.zip; do
+        [ -f "$z" ] || continue
+        local base
+        base="$(basename "$z" .zip)"
+        if unzip -oq "$z" -d "$dlc_dir"; then
+            rm -f "$z"
+            log OK "Unpacked: $base"
+        else
+            log ERROR "Unzip error: $base"
+        fi
+    done
+}
+
+patch_launch_options_core() {
+    resolve_steam_dir || { log ERROR "$(t steam_not_found)"; return 1; }
+
+    ensure_steam_closed || return 1
+
+    local userdata_dir="$STEAM_DIR/userdata"
+    if [ ! -d "$userdata_dir" ]; then
+        log ERROR "$(t patch_userdata_not_found)"
+        return 1
+    fi
+
+    local patched_any=0
+    for user_dir in "$userdata_dir"/*/; do
+        local vdf="${user_dir}config/localconfig.vdf"
+        [ -f "$vdf" ] || continue
+
+        local backup="${vdf}.bak.$(date +%Y%m%d%H%M%S)"
+        cp -f "$vdf" "$backup"
+        log INFO "$(t patch_backup) $backup"
+
+        local desired='sh ./cream.sh %command%'
+        local tmp
+        tmp=$(mktemp)
+
+        awk -v appid="\"$APPID\"" -v opt="$desired" '
+            BEGIN { in_block=0; depth=0; done=0 }
+            {
+                line=$0
+                trimmed=line
+                gsub(/^[ \t]+|[ \t]+$/, "", trimmed)
+
+                if (!in_block && trimmed == appid) {
+                    in_block=1
+                    print line
+                    next
+                }
+
+                if (in_block && depth==0 && trimmed == "{") {
+                    depth=1
+                    print line
+                    next
+                }
+
+                if (in_block && depth==1) {
+                    if (trimmed ~ /^"LaunchOptions"/) {
+                        sub(/"LaunchOptions".*/, "\"LaunchOptions\"\t\t\"" opt "\"", line)
+                        print line
+                        done=1
+                        next
                     }
-                } catch { _Log "  Failed to download fallback installer: $($_.Exception.Message)" 'ERROR' }
-            }
-        }
-
-        if ($installerPath) {
-            $launcherBase = _GetLauncherBase
-            foreach ($lp in @($launcherBase) + (_GetLauncherDataFolders)) {
-                if ($lp -and (Test-Path $lp)) {
-                    try { Remove-Item $lp -Recurse -Force; _Log "  Removed: $lp" }
-                    catch { _Log "  Could not remove $lp" 'WARN' }
-                }
-            }
-
-            $uninstallTargets = [System.Collections.Generic.List[string]]::new()
-            if ($altPath -and (Test-Path $altPath)) {
-                $uninstallTargets.Add($altPath)
-            } elseif ($installerFiles.Count -gt 0) {
-                $exeCandidates = @($installerFiles | Where-Object { $_.Extension -ieq '.exe' })
-                $msiCandidates = @($installerFiles | Where-Object { $_.Extension -ieq '.msi' })
-                if ($exeCandidates.Count -gt 0) {
-                    $exeNewest = ($exeCandidates | Sort-Object $vk -Descending)[0].FullName
-                    $uninstallTargets.Add($exeNewest)
-                }
-                if ($msiCandidates.Count -gt 0) {
-                    $msiNewest = ($msiCandidates | Sort-Object $vk -Descending)[0].FullName
-                    $uninstallTargets.Add($msiNewest)
-                }
-            } else {
-                $uninstallTargets.Add($installerPath)
-            }
-
-            if ($uninstallTargets.Count -gt 1) {
-                _Log "  Multiple uninstall targets detected ($($uninstallTargets.Count)). Trying each..."
-            }
-
-            $anyUninstallOk = $false
-            foreach ($ut in $uninstallTargets) {
-                $utExt = [System.IO.Path]::GetExtension($ut).ToLower()
-                _Log "  Uninstalling via $utExt : $(Split-Path $ut -Leaf)"
-                try {
-                    if ($utExt -eq '.msi') {
-                        $psiU = [System.Diagnostics.ProcessStartInfo]::new('msiexec.exe', "/uninstall `"$ut`" /quiet /norestart")
-                    } else {
-                        $psiU = [System.Diagnostics.ProcessStartInfo]::new($ut, "/uninstall /quiet /norestart")
-                    }
-                    $psiU.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Hidden; $psiU.CreateNoWindow = $true
-                    $procU = [System.Diagnostics.Process]::Start($psiU); $procU.WaitForExit()
-                    _Log "  Uninstall exit code ($utExt): $($procU.ExitCode)"
-                    if ($procU.ExitCode -in @(0, 3010, 1641)) { $anyUninstallOk = $true }
-                    else { _Log "  Uninstall via $utExt returned non-success ($($procU.ExitCode))." 'WARN' }
-                } catch {
-                    _Log "  Uninstall via $utExt failed to launch: $($_.Exception.Message)" 'WARN'
-                }
-            }
-
-            $launcherBase2 = _GetLauncherBase
-            foreach ($lp in @($launcherBase2) + (_GetLauncherDataFolders)) {
-                if ($lp -and (Test-Path $lp)) {
-                    try { Remove-Item $lp -Recurse -Force; _Log "  Removed: $lp" 'OK' }
-                    catch { _Log "  Could not remove $lp" 'WARN' }
-                }
-            }
-
-            if (-not $anyUninstallOk) {
-                $launcherReg = 'HKCU:\Software\Paradox Interactive\Paradox Launcher v2'
-                if (Test-Path $launcherReg) {
-                    try { Remove-Item $launcherReg -Recurse -Force; _Log "  Removed registry key: $launcherReg" 'OK' }
-                    catch { _Log "  Could not remove registry key: $launcherReg" 'WARN' }
-                }
-            }
-
-            Start-Sleep -Seconds 2
-
-            $installerExt = [System.IO.Path]::GetExtension($installerPath).ToLower()
-            if ($installerExt -eq '.msi') {
-                $retry = 0
-                $success = $false
-                while ($retry -lt 3 -and -not $success) {
-                    _Log "  Running msiexec /package (Attempt $($retry + 1))..."
-                    $psi2 = [System.Diagnostics.ProcessStartInfo]::new('msiexec.exe', "/package `"$installerPath`" /quiet /norestart CREATE_DESKTOP_SHORTCUT=0")
-                    $psi2.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Hidden; $psi2.CreateNoWindow = $true
-                    $proc2 = [System.Diagnostics.Process]::Start($psi2); $proc2.WaitForExit()
-                    _Log "  Package exit code: $($proc2.ExitCode)"
-
-                    if ($proc2.ExitCode -in @(0, 3010, 1641)) {
-                        $success = $true
-                        _Log "  Launcher reinstalled." 'OK'
-                    } elseif ($proc2.ExitCode -eq 1618) {
-                        _Log "  Installer busy (1618). Waiting 3 sec..." 'WARN'
-                        Start-Sleep -Seconds 3
-                        $retry++
-                    } else {
-                        _Log "  Launcher install returned code: $($proc2.ExitCode)" 'WARN'
-                        _Log "  If this repeats, reinstall the game via Steam to reset the MSI database." 'WARN'
-                        break
+                    if (trimmed == "{") { depth++; print line; next }
+                    if (trimmed == "}") {
+                        if (!done) {
+                            print "\t\t\t\"LaunchOptions\"\t\t\"" opt "\""
+                            done=1
+                        }
+                        in_block=0
+                        depth=0
+                        print line
+                        next
                     }
                 }
-            } else {
-                _Log "  Running installer /quiet (EXE)..."
-                $psi2 = [System.Diagnostics.ProcessStartInfo]::new($installerPath, "/quiet /norestart")
-                $psi2.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Hidden; $psi2.CreateNoWindow = $true
-                $proc2 = [System.Diagnostics.Process]::Start($psi2); $proc2.WaitForExit()
-                _Log "  Install exit code: $($proc2.ExitCode)"
 
-                if ($proc2.ExitCode -in @(0, 3010, 1641)) {
-                    _Log "  Launcher reinstalled." 'OK'
-                } else {
-                    _Log "  Launcher install returned code: $($proc2.ExitCode)" 'WARN'
-                    _Log "  If this repeats, reinstall the game via Steam to reset the MSI database." 'WARN'
+                if (in_block && depth>1) {
+                    if (trimmed == "{") depth++
+                    if (trimmed == "}") depth--
                 }
+
+                print line
             }
-        } else { _Log "  No installer found in game folder — skipping launcher reinstall." 'WARN' }
-    } else { _Log "  Launcher reinstall skipped." }
+        ' "$vdf" > "$tmp"
 
-    _Log "📋 Patching launcher folders..."
-    $launcherBase = if (-not [string]::IsNullOrWhiteSpace($_LAUNCHERPATH) -and (Test-Path $_LAUNCHERPATH)) {
-    $_LAUNCHERPATH
-    } else {
-        _Log "  Launcher path not set or not found, trying auto-detect..." 'WARN'
-        _GetLauncherBase
-    }
-    _Log "  Launcher base: $launcherBase"
-    if (Test-Path $launcherBase) {
-        $lFolders = @(Get-ChildItem $launcherBase -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'launcher*' })
-        _Log "  Found $($lFolders.Count) launcher folder(s)."
-        foreach ($lf in $lFolders) {
-            _Log "  Processing: $($lf.Name)"
-            if ($_NO_UPDATE) {
-                $xd = Join-Path $lf.FullName 'xdelta3.exe'
-                if (Test-Path $xd) { Remove-Item $xd -Force; _Log "    Removed xdelta3.exe (auto-update disabled)." 'OK' }
-            }
-            $t1 = Join-Path $lf.FullName 'resources\app.asar.unpacked\node_modules\greenworks\lib'
-            $t2 = Join-Path $lf.FullName 'resources\app\dist\main'
-            $tgt = if (Test-Path $t1) { $t1 } elseif (Test-Path $t2) { $t2 } else { $null }
-            if ($tgt) { Copy-Item "$launchCache\*" $tgt -Recurse -Force; _Log "    Patched: $tgt" 'OK' }
-            else { _Log "    No patchable resources folder found." 'WARN' }
-        }
-    } else { _Log "  Launcher base not found: $launcherBase" 'WARN' }
+        if grep -q "$APPID" "$tmp"; then
+            mv "$tmp" "$vdf"
+            patched_any=1
+            log OK "$(t patch_done)"
+        else
+            rm -f "$tmp"
+            log WARN "AppID $APPID not found in $vdf"
+        fi
+    done
 
-    _Log "📋 Copying CreamAPI steam files to game folder..."
-    Copy-Item "$steamCache\*" $_GAMEPATH -Recurse -Force
-    _Log "  Steam files copied." 'OK'
-    $_Q.Enqueue([pscustomobject]@{ t='speed_reset' })
-    _Log ''
-    _Log "✅ Done! Launch Stellaris via Steam." 'OK'
-    _FileLog "✅ Installation completed successfully."
-    $_Q.Enqueue([pscustomobject]@{ t='install_done' })
-
-    } catch {
-        $errMsg = "❌ Unhandled error: $($_.Exception.Message)`n$($_.ScriptStackTrace)"
-        _Log $errMsg 'ERROR'
-        _FileLog $errMsg 'ERROR'
-        $_Q.Enqueue([pscustomobject]@{ t='install_done' })
-    }
-'@)
-
-[xml]$xaml = @'
-<Window
-    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    Title="Stellaris DLC Unlocker"
-    Width="720" Height="900" MinWidth="600" MinHeight="820"
-    WindowStartupLocation="CenterScreen" Background="#12121f" FontFamily="Segoe UI">
-    <Window.Resources>
-        <Style x:Key="Card" TargetType="Border">
-            <Setter Property="Background" Value="#1c1c30"/><Setter Property="CornerRadius" Value="8"/>
-            <Setter Property="Padding" Value="14"/><Setter Property="Margin" Value="0,0,0,10"/>
-        </Style>
-        <Style x:Key="SL" TargetType="TextBlock">
-            <Setter Property="Foreground" Value="#55557a"/><Setter Property="FontSize" Value="10"/>
-            <Setter Property="FontWeight" Value="Bold"/><Setter Property="Margin" Value="0,0,0,4"/>
-        </Style>
-        <Style x:Key="BB" TargetType="Button">
-            <Setter Property="Foreground" Value="White"/><Setter Property="FontSize" Value="12"/>
-            <Setter Property="FontWeight" Value="SemiBold"/><Setter Property="BorderThickness" Value="0"/>
-            <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="Button">
-                        <Border x:Name="bd" Background="{TemplateBinding Background}" CornerRadius="6" Padding="{TemplateBinding Padding}">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                        </Border>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="bd" Property="Opacity" Value="0.8"/></Trigger>
-                            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="bd" Property="Opacity" Value="0.3"/></Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-        <Style x:Key="BG"  TargetType="Button" BasedOn="{StaticResource BB}"><Setter Property="Background" Value="#1a7a3a"/><Setter Property="Padding" Value="22,9"/></Style>
-        <Style x:Key="BLu" TargetType="Button" BasedOn="{StaticResource BB}"><Setter Property="Background" Value="#1a4a9a"/><Setter Property="Padding" Value="22,9"/></Style>
-        <Style x:Key="BGh" TargetType="Button" BasedOn="{StaticResource BB}"><Setter Property="Background" Value="#2a2a45"/><Setter Property="Padding" Value="12,9"/></Style>
-        <Style x:Key="BLng" TargetType="Button" BasedOn="{StaticResource BB}"><Setter Property="Background" Value="#2a2a45"/><Setter Property="Padding" Value="8,4"/><Setter Property="FontSize" Value="11"/></Style>
-        <Style x:Key="CK" TargetType="CheckBox">
-            <Setter Property="Foreground" Value="#8888aa"/><Setter Property="FontSize" Value="12"/>
-            <Setter Property="Margin" Value="0,4,0,0"/><Setter Property="Cursor" Value="Hand"/>
-        </Style>
-        <Style x:Key="DI" TargetType="ListBoxItem">
-            <Setter Property="Padding" Value="6,2"/><Setter Property="Background" Value="Transparent"/><Setter Property="BorderThickness" Value="0"/>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="ListBoxItem">
-                        <Border x:Name="bd" Background="{TemplateBinding Background}" CornerRadius="3" Padding="{TemplateBinding Padding}"><ContentPresenter/></Border>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="bd" Property="Background" Value="#22224a"/></Trigger>
-                            <Trigger Property="IsSelected"  Value="True"><Setter TargetName="bd" Property="Background" Value="#22224a"/></Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-        <Style x:Key="LI" TargetType="ListBoxItem">
-            <Setter Property="Padding" Value="0,1"/><Setter Property="Background" Value="Transparent"/><Setter Property="BorderThickness" Value="0"/>
-        </Style>
-        <Style x:Key="CBx" TargetType="ComboBox">
-        <Setter Property="Background"           Value="#1c1c30"/>
-        <Setter Property="Foreground"           Value="#c8d6f0"/>
-        <Setter Property="BorderBrush"          Value="#2a2a45"/>
-        <Setter Property="BorderThickness"      Value="1"/>
-        <Setter Property="Padding"              Value="6,4"/>
-        <Setter Property="FontSize"             Value="11"/>
-        <Setter Property="Cursor"               Value="Hand"/>
-        <Setter Property="ItemContainerStyle">
-            <Setter.Value>
-                <Style TargetType="ComboBoxItem">
-                    <Setter Property="Background" Value="#1c1c30"/>
-                    <Setter Property="Foreground" Value="#c8d6f0"/>
-                    <Setter Property="Padding"    Value="8,5"/>
-                    <Style.Triggers>
-                        <Trigger Property="IsMouseOver"  Value="True">
-                            <Setter Property="Background" Value="#2a2a45"/>
-                        </Trigger>
-                        <Trigger Property="IsSelected"   Value="True">
-                            <Setter Property="Background" Value="#1a5a9a"/>
-                            <Setter Property="Foreground" Value="White"/>
-                        </Trigger>
-                    </Style.Triggers>
-                </Style>
-            </Setter.Value>
-        </Setter>
-        <Setter Property="Template">
-            <Setter.Value>
-                <ControlTemplate TargetType="ComboBox">
-                    <Grid>
-                        <Border Background="{TemplateBinding Background}"
-                                BorderBrush="{TemplateBinding BorderBrush}"
-                                BorderThickness="{TemplateBinding BorderThickness}"
-                                CornerRadius="4">
-                            <Grid>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="24"/>
-                                </Grid.ColumnDefinitions>
-                                <ContentPresenter Grid.Column="0"
-                                    Content="{TemplateBinding SelectionBoxItem}"
-                                    ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
-                                    Margin="{TemplateBinding Padding}"
-                                    VerticalAlignment="Center"/>
-                                <TextBlock Grid.Column="1" Text="▾" Foreground="#55557a"
-                                           VerticalAlignment="Center" HorizontalAlignment="Center" FontSize="10"/>
-                            </Grid>
-                        </Border>
-                        <Popup x:Name="PART_Popup" Placement="Bottom"
-                       AllowsTransparency="True" Focusable="False"
-                       IsOpen="{TemplateBinding IsDropDownOpen}"
-                       PlacementTarget="{Binding RelativeSource={RelativeSource TemplatedParent}}">
-                    <Border Background="#1c1c30" BorderBrush="#2a2a45" BorderThickness="1" CornerRadius="4"
-                            MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=ComboBox}}"
-                            HorizontalAlignment="Right">
-                        <ScrollViewer MaxHeight="200">
-                            <ItemsPresenter/>
-                        </ScrollViewer>
-                    </Border>
-                    </Popup>
-                        <ToggleButton Focusable="False" IsChecked="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}}"
-                                      Opacity="0"/>
-                    </Grid>
-                </ControlTemplate>
-            </Setter.Value>
-        </Setter>
-    </Style>
-    </Window.Resources>
-    <Grid Margin="18">
-        <Grid.RowDefinitions>
-            <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/><RowDefinition Height="170"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/>
-        </Grid.RowDefinitions>
-
-        <Grid Grid.Row="0" Margin="0,0,0,14">
-            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-            <StackPanel Grid.Column="0" HorizontalAlignment="Center">
-                <TextBlock x:Name="TitleLbl" Foreground="#4d8fd4" FontSize="22" FontWeight="Bold" HorizontalAlignment="Center"/>
-                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,6,0,0">
-                    <StackPanel Orientation="Horizontal" Margin="0,0,16,0">
-                        <Ellipse x:Name="DotGH"  Width="8" Height="8" Fill="#333355" Margin="0,0,5,0" VerticalAlignment="Center"/>
-                        <TextBlock Text="GitHub" Foreground="#55557a" FontSize="11"/>
-                    </StackPanel>
-                    <StackPanel Orientation="Horizontal">
-                        <Ellipse x:Name="DotSrv" Width="8" Height="8" Fill="#333355" Margin="0,0,5,0" VerticalAlignment="Center"/>
-                        <TextBlock Text="Server" Foreground="#55557a" FontSize="11"/>
-                    </StackPanel>
-                </StackPanel>
-            </StackPanel>
-            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top">
-                <Button x:Name="BtnEn" Content="EN" Style="{StaticResource BLng}" Margin="0,0,4,0"/>
-                <Button x:Name="BtnRu" Content="RU" Style="{StaticResource BLng}" Margin="0,0,4,0"/>
-                <Button x:Name="BtnZh" Content="ZH" Style="{StaticResource BLng}"/>
-            </StackPanel>
-        </Grid>
-
-        <Border Grid.Row="1" Style="{StaticResource Card}">
-            <StackPanel>
-                <TextBlock x:Name="LblPath" Style="{StaticResource SL}"/>
-                <Grid>
-                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                    <TextBox x:Name="PathBox" Grid.Column="0" Background="#12121f" BorderBrush="#2a2a45" BorderThickness="1"
-                             Foreground="#c8d6f0" FontSize="12" Padding="8,6" VerticalContentAlignment="Center"/>
-                    <Button x:Name="BrowseBtn" Grid.Column="1" Style="{StaticResource BGh}" Margin="8,0,0,0" FontSize="11"/>
-                </Grid>
-            </StackPanel>
-        </Border>
-
-        <Border Grid.Row="2" Style="{StaticResource Card}">
-            <StackPanel>
-                <TextBlock x:Name="LblStatus" Style="{StaticResource SL}"/>
-                <TextBlock x:Name="StatusLbl" Foreground="#f0a030" FontSize="13" FontWeight="SemiBold"/>
-            </StackPanel>
-        </Border>
-
-        <Border Grid.Row="3" Style="{StaticResource Card}">
-            <StackPanel>
-                <TextBlock x:Name="LblOpts" Style="{StaticResource SL}"/>
-                <CheckBox x:Name="ChkFull" Style="{StaticResource CK}"/>
-                <CheckBox x:Name="ChkSkip" Style="{StaticResource CK}"/>
-                <CheckBox x:Name="ChkNoUpdate" Style="{StaticResource CK}" IsChecked="True"/>
-                <CheckBox x:Name="ChkUnstable" Style="{StaticResource CK}"/>
-                <TextBlock x:Name="SandboxWarn" Foreground="#e74c3c" FontSize="11" FontWeight="Bold"
-                           TextWrapping="Wrap" Visibility="Collapsed" Margin="0,8,0,0"/>
-                <TextBlock x:Name="LblLauncher" Style="{StaticResource SL}" Margin="0,10,0,0"/>
-                <ComboBox x:Name="CmbLauncher" Style="{StaticResource CBx}"/>
-                <TextBlock x:Name="LblLauncherPath" Style="{StaticResource SL}" Margin="0,10,0,0"/>
-                <Grid>
-                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                    <TextBox x:Name="LauncherPathBox" Grid.Column="0" Background="#12121f" BorderBrush="#2a2a45" BorderThickness="1"
-                             Foreground="#c8d6f0" FontSize="11" Padding="8,6" VerticalContentAlignment="Center"/>
-                    <Button x:Name="LauncherBrowseBtn" Grid.Column="1" Style="{StaticResource BGh}" Margin="8,0,0,0" FontSize="11"/>
-                </Grid>
-            </StackPanel>
-        </Border>
-
-        <Border Grid.Row="4" Style="{StaticResource Card}" Margin="0,0,0,10">
-            <Grid>
-                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-                <Grid Grid.Row="0" Margin="0,0,0,6">
-                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                    <TextBlock x:Name="LblDlc" Grid.Column="0" Style="{StaticResource SL}" VerticalAlignment="Center" Margin="0"/>
-                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                        <Ellipse Width="8" Height="8" Fill="#27ae60" Margin="0,0,4,0" VerticalAlignment="Center"/>
-                        <TextBlock x:Name="LegOk"   Foreground="#55557a" FontSize="10" Margin="0,0,10,0"/>
-                        <Ellipse Width="8" Height="8" Fill="#f39c12" Margin="0,0,4,0" VerticalAlignment="Center"/>
-                        <TextBlock x:Name="LegOld"  Foreground="#55557a" FontSize="10" Margin="0,0,10,0"/>
-                        <Ellipse Width="8" Height="8" Fill="#e74c3c" Margin="0,0,4,0" VerticalAlignment="Center"/>
-                        <TextBlock x:Name="LegMiss" Foreground="#55557a" FontSize="10" Margin="0,0,10,0"/>
-                        <TextBlock x:Name="LegUnstableIcon" Text="⚠" Foreground="#e0a020" FontSize="10" Margin="0,0,4,0"/>
-                        <TextBlock x:Name="LegUnstable" Foreground="#55557a" FontSize="10"/>
-                    </StackPanel>
-                </Grid>
-                <ListBox x:Name="DlcList" Grid.Row="1" Background="Transparent" BorderThickness="0"
-                         ScrollViewer.HorizontalScrollBarVisibility="Disabled" ItemContainerStyle="{StaticResource DI}"/>
-            </Grid>
-        </Border>
-
-        <Border Grid.Row="5" Style="{StaticResource Card}" Margin="0,0,0,12">
-            <Grid>
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/>
-                </Grid.RowDefinitions>
-                <Grid Grid.Row="0" Margin="0,0,0,3">
-                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                    <TextBlock x:Name="CurLbl"   Grid.Column="0" Foreground="#8888aa" FontSize="11" VerticalAlignment="Center"/>
-                    <TextBlock x:Name="SpeedLbl" Grid.Column="1" Foreground="#4d8fd4" FontSize="11" VerticalAlignment="Center"/>
-                </Grid>
-                <ProgressBar x:Name="PBarFile" Grid.Row="1" Height="4" Margin="0,0,0,5" Background="#2a2a45" Foreground="#4d8fd4" BorderThickness="0" Maximum="100"/>
-                <ProgressBar x:Name="PBar"     Grid.Row="2" Height="8" Margin="0,0,0,8" Background="#2a2a45" Foreground="#1a9a5a" BorderThickness="0" Maximum="100"/>
-                <Border Grid.Row="3" Background="#0d0d1a" CornerRadius="6">
-                    <ListBox x:Name="LogBox" Background="Transparent" BorderThickness="0"
-                             FontFamily="Consolas" FontSize="11" Padding="8"
-                             ScrollViewer.HorizontalScrollBarVisibility="Disabled" ItemContainerStyle="{StaticResource LI}"/>
-                </Border>
-            </Grid>
-        </Border>
-
-        <DockPanel Grid.Row="6" LastChildFill="True">
-            <Button x:Name="RefreshBtn" DockPanel.Dock="Right" Content="↻" Style="{StaticResource BGh}" Margin="10,0,0,0"/>
-            <Button x:Name="LaunchBtn"  DockPanel.Dock="Right" Style="{StaticResource BLu}" Visibility="Collapsed" Margin="10,0,0,0"/>
-            <Button x:Name="InstallBtn" Style="{StaticResource BG}"/>
-        </DockPanel>
-    </Grid>
-</Window>
-'@
-
-$reader      = [System.Xml.XmlNodeReader]::new($xaml)
-$window      = [Windows.Markup.XamlReader]::Load($reader)
-$pathBox     = $window.FindName('PathBox');    $browseBtn  = $window.FindName('BrowseBtn')
-$lblLauncherPath    = $window.FindName('LblLauncherPath')
-$launcherPathBox    = $window.FindName('LauncherPathBox')
-$launcherBrowseBtn  = $window.FindName('LauncherBrowseBtn')
-$chkNoUpdate = $window.FindName('ChkNoUpdate'); $chkUnstable = $window.FindName('ChkUnstable')
-$sandboxWarn = $window.FindName('SandboxWarn')
-$statusLbl   = $window.FindName('StatusLbl'); $logBox     = $window.FindName('LogBox')
-$installBtn  = $window.FindName('InstallBtn');$launchBtn  = $window.FindName('LaunchBtn')
-$refreshBtn  = $window.FindName('RefreshBtn')
-$pBar        = $window.FindName('PBar');      $pBarFile   = $window.FindName('PBarFile')
-$speedLbl    = $window.FindName('SpeedLbl'); $curLbl     = $window.FindName('CurLbl')
-$chkFull     = $window.FindName('ChkFull');  $chkSkip    = $window.FindName('ChkSkip')
-$lblLauncher = $window.FindName('LblLauncher'); $cmbLauncher = $window.FindName('CmbLauncher')
-$dotGH       = $window.FindName('DotGH');    $dotSrv     = $window.FindName('DotSrv')
-$dlcList     = $window.FindName('DlcList')
-$btnEn=$window.FindName('BtnEn'); $btnRu=$window.FindName('BtnRu'); $btnZh=$window.FindName('BtnZh')
-$titleLbl=$window.FindName('TitleLbl'); $lblPath=$window.FindName('LblPath')
-$lblStatus=$window.FindName('LblStatus'); $lblOpts=$window.FindName('LblOpts'); $lblDlc=$window.FindName('LblDlc')
-$legOk=$window.FindName('LegOk'); $legOld=$window.FindName('LegOld'); $legMiss=$window.FindName('LegMiss')
-$legUnstable=$window.FindName('LegUnstable')
-
-function Add-LogItem([string]$text, [string]$level) {
-    $color = switch ($level) { 'ERROR' {'#e74c3c'} 'WARN' {'#f39c12'} 'OK' {'#27ae60'} default {'#6a7a9a'} }
-    $tb = [System.Windows.Controls.TextBlock]::new()
-    $tb.Text = $text; $tb.TextWrapping = [System.Windows.TextWrapping]::Wrap
-    $tb.Foreground = [System.Windows.Media.SolidColorBrush][System.Windows.Media.ColorConverter]::ConvertFromString($color)
-    $li = [System.Windows.Controls.ListBoxItem]::new(); $li.Content = $tb
-    $logBox.Items.Add($li) | Out-Null; $logBox.ScrollIntoView($li)
+    if [ "$patched_any" -eq 0 ]; then
+        log ERROR "$(t patch_localconfig_not_found)"
+        return 1
+    fi
+    return 0
 }
 
-$drainTimer = [System.Windows.Threading.DispatcherTimer]::new()
-$drainTimer.Interval = [TimeSpan]::FromMilliseconds(50)
-$drainTimer.Add_Tick({
-    $item = [object]$null
-    while ($script:Q.TryDequeue([ref]$item)) {
-        switch ($item.t) {
-            'log'         { Add-LogItem $item.msg $item.lvl; Write-Log ($item.msg -replace '^\[.+?\] ','') $item.lvl }
-            'dot_gh'      { $dotGH.Fill  = if ($item.ok) { [System.Windows.Media.Brushes]::LimeGreen } else { [System.Windows.Media.Brushes]::Crimson } }
-            'dot_srv'     { $dotSrv.Fill = if ($item.ok) { [System.Windows.Media.Brushes]::LimeGreen } else { [System.Windows.Media.Brushes]::Crimson } }
-            'dlc_data'    { $script:dlcData=$item.data; Refresh-DlcList }
-            'outdated'    { $script:outdatedFolders=$item.folders; Refresh-DlcList }
-            'init_done'   { Update-UI; Refresh-DlcList }
-            'install_done'{
-                $script:outdatedFolders = @()
-                Update-UI; Refresh-DlcList
-                $launchBtn.Visibility=[System.Windows.Visibility]::Visible
-            }
-            'speed_reset' { $speedLbl.Text=''; $curLbl.Text='' }
-            'progress'    { $pBarFile.Value=$item.pfile; if ($item.speed) {$speedLbl.Text=$item.speed}; if ($item.cur) {$curLbl.Text=$item.cur} }
-            'pbar'        { $pBar.Value=$item.val }
-            'cur'         { $curLbl.Text=$item.text }
-        }
-    }
-})
-$drainTimer.Start()
-
-function Set-LangActive([string]$lang) {
-    $off = [System.Windows.Media.SolidColorBrush][System.Windows.Media.Color]::FromRgb(0x2a,0x2a,0x45)
-    $on  = [System.Windows.Media.SolidColorBrush][System.Windows.Media.Color]::FromRgb(0x1a,0x5a,0x9a)
-    $btnEn.Background=$off; $btnRu.Background=$off; $btnZh.Background=$off
-    switch ($lang) { 'ru' {$btnRu.Background=$on} 'zh' {$btnZh.Background=$on} default {$btnEn.Background=$on} }
-}
-function Apply-UIText {
-    $titleLbl.Text=T 'title'; $lblPath.Text=T 'path_label'; $browseBtn.Content=T 'browse'
-    $lblStatus.Text=T 'status_label'; $lblOpts.Text=T 'options_label'
-    $chkFull.Content=T 'chk_full'; $chkSkip.Content=T 'chk_skip'
-    $chkNoUpdate.Content = T 'chk_no_update'; $chkUnstable.Content = T 'chk_unstable'
-    $lblLauncher.Text=T 'lbl_launcher'
-    $lblLauncherPath.Text = T 'lbl_launcher_path'
-    $launcherBrowseBtn.Content = T 'browse'
-    $sel = $cmbLauncher.SelectedIndex
-    $cmbLauncher.Items.Clear()
-    [void]$cmbLauncher.Items.Add((T 'launcher_default'))
-    foreach ($alt in $ALT_LAUNCHERS) { [void]$cmbLauncher.Items.Add($alt) }
-    if ($sel -ge 0) { $cmbLauncher.SelectedIndex = $sel } else { $cmbLauncher.SelectedIndex = 0 }
-    $lblDlc.Text=T 'dlc_label'; $installBtn.Content=T 'install_btn'; $launchBtn.Content=T 'launch_btn'
-    $refreshBtn.ToolTip=T 'refresh_tip'
-    $legOk.Text=T 'dlc_ok'; $legOld.Text=T 'dlc_old'; $legMiss.Text=T 'dlc_missing'; $legUnstable.Text=T 'status_unstable'
-    if ($sandboxWarn.Visibility -eq [System.Windows.Visibility]::Visible) { $sandboxWarn.Text = T 'sandbox_warn' }
-}
-function Apply-Lang([string]$lang) { Set-LangBuiltin $lang; Set-LangActive $lang; Apply-UIText; Update-UI }
-
-function Refresh-DlcList {
-    $dlcList.Items.Clear()
-    if (-not $script:dlcData) { return }
-    $gp = $pathBox.Text.Trim()
-    if ([string]::IsNullOrWhiteSpace($gp)) { return }
-    try { if (-not (Test-Path (Join-Path $gp 'stellaris.exe'))) { return } } catch { return }
-    $dlcBase = Join-Path $gp 'dlc'
-    foreach ($dlc in $script:dlcData) {
-        $name=$dlc.dlc_name; $f=$dlc.dlc_folder
-        if (-not $name -or -not $f) { continue }
-        $isUnstable = ($dlc.PSObject.Properties.Name -contains 'unstable') -and [bool]$dlc.unstable
-        $exists = try { Test-Path (Join-Path $dlcBase $f) } catch { $false }
-        $statusIcon = if (-not $exists) { '✗' } elseif ($f -in $script:outdatedFolders) { '↻' } else { '✓' }
-        $color  = if (-not $exists) {'#e74c3c'} elseif ($f -in $script:outdatedFolders) {'#f39c12'} else {'#27ae60'}
-
-        $panel=[System.Windows.Controls.StackPanel]::new()
-        $panel.Orientation=[System.Windows.Controls.Orientation]::Horizontal
-
-        if ($isUnstable) {
-            $icon=[System.Windows.Controls.TextBlock]::new()
-            $icon.Text='⚠'
-            $icon.FontSize=12
-            $icon.Margin=[System.Windows.Thickness]::new(0,0,6,0)
-            $icon.Foreground=[System.Windows.Media.Brushes]::Orange
-            $panel.Children.Add($icon) | Out-Null
-        }
-
-        $state=[System.Windows.Controls.TextBlock]::new()
-        $state.Text=$statusIcon
-        $state.FontSize=12
-        $state.Margin=[System.Windows.Thickness]::new(0,0,6,0)
-        $state.Foreground=[System.Windows.Media.SolidColorBrush][System.Windows.Media.ColorConverter]::ConvertFromString($color)
-        $panel.Children.Add($state) | Out-Null
-
-        $tb=[System.Windows.Controls.TextBlock]::new()
-        $tb.Text=$name
-        $tb.FontSize=12
-        $tb.Foreground=[System.Windows.Media.SolidColorBrush][System.Windows.Media.ColorConverter]::ConvertFromString($color)
-        $panel.Children.Add($tb) | Out-Null
-
-        $li=[System.Windows.Controls.ListBoxItem]::new()
-        $li.Content=$panel
-        $dlcList.Items.Add($li) | Out-Null
-    }
-}
-function Update-UI {
-    $st    = Get-InstallStatus $pathBox.Text.Trim()
-    $ready = ($null -ne $script:dlcData)
-    switch ($st) {
-        'installed'     { $statusLbl.Text=T 'status_installed';     $statusLbl.Foreground='#27ae60'; $installBtn.IsEnabled=$ready }
-        'not_installed' { $statusLbl.Text=T 'status_not_installed'; $statusLbl.Foreground='#f0a030'; $installBtn.IsEnabled=$ready }
-        'not_found'     { $statusLbl.Text=T 'status_not_found';     $statusLbl.Foreground='#e74c3c'; $installBtn.IsEnabled=$false }
-    }
-
-    $sandboxReg = 'HKCU:\Software\Paradox Interactive\Paradox Launcher v2 Sandbox'
-    if (Test-Path $sandboxReg) {
-        $sandboxWarn.Text = T 'sandbox_warn'
-        $sandboxWarn.Visibility = [System.Windows.Visibility]::Visible
-        $chkSkip.IsChecked = $false
-        $chkSkip.IsEnabled = $false
-    } else {
-        $sandboxWarn.Visibility = [System.Windows.Visibility]::Collapsed
-        if (-not $chkFull.IsChecked) { $chkSkip.IsEnabled = $true }
-    }
+patch_launch_options() {
+    header
+    echo -e "${C_BOLD}$(t patch_launch_header)${C_RESET}"
+    hr
+    patch_launch_options_core
+    pause
 }
 
-$window.Dispatcher.add_UnhandledException({
-    param($s, $e)
-    $ex = $e.Exception
-    Write-Log ("UNHANDLED: " + $ex.GetType().FullName + ": " + $ex.Message) 'ERROR'
-    Write-Log ("STACK: " + $ex.StackTrace) 'ERROR'
-    [System.Windows.MessageBox]::Show(($ex.GetType().Name + ": " + $ex.Message + "`n`n" + $ex.StackTrace), 'Unhandled error', [System.Windows.MessageBoxButton]::OK, [System.Windows.MessageBoxImage]::Error) | Out-Null
-    $e.Handled = $true
-})
+do_install() {
+    header
+    echo -e "${C_BOLD}$(t m_install)${C_RESET}"
+    hr
 
-$window.Add_Loaded({
-    try {
-        Write-Log "=== Stellaris DLC Unlocker started ==="
-        Set-LangBuiltin (Get-SystemLang); Set-LangActive $script:curLang; Apply-UIText
-        $steam = Find-SteamPath
-        $sp    = if ($steam) { Find-StellarisPath $steam } else { $null }
-        if (-not [string]::IsNullOrWhiteSpace($sp)) { $pathBox.Text = $sp }
-        $detectedLauncher = try {
-            $reg = (Get-ItemProperty 'HKCU:\Software\Paradox Interactive\Paradox Launcher v2' -ErrorAction Stop).LauncherInstallation
-            if ($reg -and (Test-Path $reg)) { $reg }
-            else { "$env:LOCALAPPDATA\Programs\Paradox Interactive\launcher" }
-        } catch { "$env:LOCALAPPDATA\Programs\Paradox Interactive\launcher" }
-        if (Test-Path $detectedLauncher) { $launcherPathBox.Text = $detectedLauncher }
-        $launcherBrowseBtn.Add_Click({
-            $path = [Picker.FolderDialog]::Pick('Select Paradox Launcher folder', $launcherPathBox.Text)
-            if ($path) { $launcherPathBox.Text = $path }
-        })
-        $statusLbl.Text=T 'status_loading'; $installBtn.IsEnabled=$false
+    resolve_steam_dir
+    if [ -z "$STEAM_DIR" ]; then
+        log ERROR "$(t steam_not_found)"
+        pause; return 1
+    fi
+    log OK "$(t steam_found) $STEAM_DIR $([ "$IS_FLATPAK_STEAM" = 1 ] && t flatpak_steam)"
 
-        Start-PSRunspace $INIT_SCRIPT @{
-            _Q           = $script:Q
-            _GDLC        = $GITHUB_DLC_URL;      _GDLC_FALL   = $JSDELIVR_DLC_URL;
-            _GHASH       = $GITHUB_HASHES_URL;   _GHASH_FALL = $JSDELIVR_HASHES_URL
-            _STEAMCMD_API= $STEAMCMD_API;        _APPID      = $STELLARIS_APP_ID
-            _ORIGIN_API  = $ORIGIN_API;          _CACHE_DIR  = $CACHE_DIR
-            _SERVERURL = $SERVER_URL
-            _ALTLAUNCHERS= $ALT_LAUNCHERS
-            _GAMEPATH    = if (-not [string]::IsNullOrWhiteSpace($sp)) { $sp } else { '' }
-        }
-    } catch {
-        Write-Log ("LOADED HANDLER FAILED: " + $_.Exception.GetType().FullName + ": " + $_.Exception.Message) 'ERROR'
-        Write-Log ("STACK: " + $_.ScriptStackTrace) 'ERROR'
-        [System.Windows.MessageBox]::Show(($_.Exception.GetType().Name + ": " + $_.Exception.Message + "`n`n" + $_.ScriptStackTrace), 'Load error', [System.Windows.MessageBoxButton]::OK, [System.Windows.MessageBoxImage]::Error) | Out-Null
-    }
-})
+    resolve_game_dir
+    if [ -z "$GAME_DIR" ]; then
+        log ERROR "$(t game_not_found)"
+        pause; return 1
+    fi
+    log OK "$(t game_found) $GAME_DIR"
 
-$btnEn.Add_Click({ Apply-Lang 'en'; Refresh-DlcList })
-$btnRu.Add_Click({ Apply-Lang 'ru'; Refresh-DlcList })
-$btnZh.Add_Click({ Apply-Lang 'zh'; Refresh-DlcList })
+    if is_native_build; then
+        log OK "$(t native_build)"
+    else
+        log ERROR "$(t not_native)"
+        pause; return 1
+    fi
 
-$browseBtn.Add_Click({
-    $path = [Picker.FolderDialog]::Pick('Select Stellaris folder', $pathBox.Text)
-    if ($path) { $pathBox.Text = $path; Update-UI; Refresh-DlcList }
-})
-$refreshBtn.Add_Click({ Update-UI; Refresh-DlcList })
-$pathBox.Add_TextChanged({ Update-UI })
+    fetch_dlc_data || { pause; return 1; }
+    show_dlc_install_status
 
-$chkFull.Add_Checked({
-    $r=[System.Windows.MessageBox]::Show((T 'confirm_full'),(T 'warn_title'),[System.Windows.MessageBoxButton]::YesNo,[System.Windows.MessageBoxImage]::Warning)
-    if ($r -ne 'Yes') { $chkFull.IsChecked=$false; return }
-    $chkSkip.IsChecked=$false; $chkSkip.IsEnabled=$false
-})
-$chkFull.Add_Unchecked({
-    $sandboxReg = 'HKCU:\Software\Paradox Interactive\Paradox Launcher v2 Sandbox'
-    if (-not (Test-Path $sandboxReg)) { $chkSkip.IsEnabled=$true }
-})
-$chkSkip.Add_Checked({
-    $chkFull.IsChecked=$false; $chkFull.IsEnabled=$false
-    $cmbLauncher.IsEnabled=$false
-})
-$chkSkip.Add_Unchecked({ $chkFull.IsEnabled=$true; $cmbLauncher.IsEnabled=$true })
+    local install_unstable=0
+    ask "$(t install_unstable)" ans
+    if [[ "$ans" =~ ^[yYдД]$ ]]; then
+        if confirm_unstable_install; then
+            install_unstable=1
+        else
+            log INFO "$(t cancelled)"
+            pause; return 0
+        fi
+    fi
 
-$chkUnstable.Add_Checked({
-    if (-not $script:dlcData) {
-        $chkUnstable.IsChecked = $false
-        [System.Windows.MessageBox]::Show(
-            (T 'err_loading'), (T 'wait_title'),
-            [System.Windows.MessageBoxButton]::OK,
-            [System.Windows.MessageBoxImage]::Information) | Out-Null
-        return
-    }
+    echo
+    ask "$(t confirm_install)" confirm
+    [ -z "$confirm" ] && confirm="y"
+    if [[ ! "$confirm" =~ ^[yYдД]$ ]]; then
+        log INFO "$(t cancelled)"
+        pause; return 0
+    fi
 
-    if (-not (Confirm-UnstableDlc)) {
-        $chkUnstable.IsChecked = $false
-    }
-})
+    fetch_creamlinux || { pause; return 1; }
+    copy_creamlinux_to_game
+    mkdir -p "$GAME_DIR/dlc"
+    update_cream_ini
+    download_dlc_content
 
-$chkNoUpdate.Add_Unchecked({
-    $r = [System.Windows.MessageBox]::Show(
-        (T 'confirm_no_update'), (T 'warn_title'),
-        [System.Windows.MessageBoxButton]::YesNo,
-        [System.Windows.MessageBoxImage]::Warning)
-    if ($r -ne 'Yes') { $chkNoUpdate.IsChecked = $true }
-})
+    echo
+    echo -e "${C_BOLD}$(t patch_launch_header)${C_RESET}"
+    patch_launch_options_core
 
-$launchBtn.Add_Click({
-    Start-Process "steam://rungameid/$STELLARIS_APP_ID"
-    $window.Close()
-})
+    echo
+    log OK "$(t install_done)"
+    pause
+}
 
-$installBtn.Add_Click({
-    $sp=$pathBox.Text.Trim()
-    if (-not (Test-Path (Join-Path $sp 'stellaris.exe'))) {
-        [System.Windows.MessageBox]::Show((T 'err_no_exe'),(T 'err_title'),[System.Windows.MessageBoxButton]::OK,[System.Windows.MessageBoxImage]::Warning) | Out-Null; return
-    }
-    if (-not $script:dlcData) {
-        [System.Windows.MessageBox]::Show((T 'err_loading'),(T 'wait_title'),[System.Windows.MessageBoxButton]::OK,[System.Windows.MessageBoxImage]::Information) | Out-Null; return
-    }
-    $installBtn.IsEnabled=$false; $launchBtn.Visibility=[System.Windows.Visibility]::Collapsed
-    $pBar.Value=0; $pBarFile.Value=0; $speedLbl.Text=''; $curLbl.Text=''
+show_status() {
+    header
+    echo -e "${C_BOLD}$(t m_status)${C_RESET}"
+    hr
 
-    $selectedAlt = if ($cmbLauncher.SelectedIndex -gt 0) { $ALT_LAUNCHERS[$cmbLauncher.SelectedIndex - 1] } else { $null }
+    find_steam_dir
+    if [ -n "$STEAM_DIR" ]; then
+        echo -e "${C_GREEN}$(t steam_found)${C_RESET} $STEAM_DIR $([ "$IS_FLATPAK_STEAM" = 1 ] && t flatpak_steam)"
+    else
+        echo -e "${C_RED}$(t steam_not_found)${C_RESET}"
+    fi
 
-    Start-PSRunspace $INSTALL_SCRIPT @{
-        _Q                    = $script:Q
-        _GAMEPATH             = $sp
-        _LAUNCHERPATH         = $launcherPathBox.Text.Trim()
-        _DLCDATA              = $script:dlcData
-        _SERVERURL            = $SERVER_URL
-        _ALTLAUNCHERS         = $ALT_LAUNCHERS
-        _ALTNAME              = $selectedAlt
-        _OUTDATED             = $script:outdatedFolders
-        _FULL                 = [bool]$chkFull.IsChecked
-        _SKIP                 = [bool]$chkSkip.IsChecked
-        _NO_UPDATE            = [bool]$chkNoUpdate.IsChecked
-        _INSTALL_UNSTABLE    = [bool]$chkUnstable.IsChecked
-        _ALT                  = ($null -ne $selectedAlt)
-        _CACHE_DIR            = $CACHE_DIR
-        _ORIGIN_API           = $ORIGIN_API
-        _STEAMCMD_API         = $STEAMCMD_API
-        _APPID                = $STELLARIS_APP_ID
-        _LOG_FILE             = $LOG_FILE
-    }
-})
+    find_game_dir
+    if [ -n "$GAME_DIR" ]; then
+        echo -e "${C_GREEN}$(t game_found)${C_RESET} $GAME_DIR"
+        if is_native_build; then
+            echo -e "${C_GREEN}$(t native_build)${C_RESET}"
+        else
+            echo -e "${C_RED}$(t not_native)${C_RESET}"
+        fi
+        if [ -f "$GAME_DIR/cream.sh" ]; then
+            echo -e "${C_GREEN}cream.sh:${C_RESET} installed"
+        else
+            echo -e "${C_YELLOW}cream.sh:${C_RESET} not installed"
+        fi
+        if [ -f "$GAME_DIR/cream_api.ini" ]; then
+            local cnt
+            cnt=$(grep -c "=" "$GAME_DIR/cream_api.ini" 2>/dev/null || echo 0)
+            echo -e "${C_GREEN}cream_api.ini:${C_RESET} $cnt DLC entries"
+        fi
+    else
+        echo -e "${C_RED}$(t game_not_found)${C_RESET}"
+    fi
+    pause
+}
 
-[System.Windows.Media.RenderOptions]::ProcessRenderMode = [System.Windows.Interop.RenderMode]::SoftwareOnly
-[void]$window.ShowDialog()
-$drainTimer.Stop()
+show_log() {
+    header
+    echo -e "${C_BOLD}$(t m_log)${C_RESET}"
+    hr
+    if [ -s "$LOG_FILE" ]; then
+        tail -n 50 "$LOG_FILE"
+    else
+        echo "$(t log_empty)"
+    fi
+    pause
+}
+
+change_language() {
+    header
+    echo "1) English"
+    echo "2) Русский"
+    echo "3) 中文"
+    ask "$(t choose)" l
+    case "$l" in
+        1) LANGUAGE="en" ;;
+        2) LANGUAGE="ru" ;;
+        3) LANGUAGE="zh" ;;
+    esac
+    echo "$LANGUAGE" > "$CONFIG_FILE"
+    log OK "$LANGUAGE"
+    pause
+}
+
+check_deps() {
+    local missing=()
+    for c in curl unzip grep awk; do
+        command -v "$c" >/dev/null 2>&1 || missing+=("$c")
+    done
+    if [ ${#missing[@]} -gt 0 ]; then
+        echo -e "${C_RED}Missing required tools: ${missing[*]}${C_RESET}"
+        echo "Install them with your package manager, e.g.: sudo apt install ${missing[*]}"
+        exit 1
+    fi
+    command -v jq >/dev/null 2>&1 || log WARN "jq not found — falling back to grep/sed JSON parsing (less robust). Install jq for best reliability."
+}
+
+main_menu() {
+    while true; do
+        header
+        echo -e "${C_BOLD}$(t menu_header)${C_RESET}"
+        hr
+        echo -e "  ${C_CYAN}1)${C_RESET} $(t m_status)"
+        echo -e "  ${C_CYAN}2)${C_RESET} $(t m_install)"
+        echo -e "  ${C_CYAN}3)${C_RESET} $(t m_steam_launch)"
+        echo -e "  ${C_CYAN}4)${C_RESET} Language / Язык / 中文"
+        echo -e "  ${C_CYAN}5)${C_RESET} $(t m_log)"
+        echo -e "  ${C_CYAN}0)${C_RESET} $(t m_exit)"
+        hr
+        ask "$(t choose)" choice
+        case "$choice" in
+            1) show_status ;;
+            2) do_install ;;
+            3) patch_launch_options ;;
+            4) change_language ;;
+            5) show_log ;;
+            0) exit 0 ;;
+            *) log WARN "$(t invalid_choice)"; sleep 1 ;;
+        esac
+    done
+}
+
+detect_system_lang() {
+    local loc="${LANG:-en}"
+    loc="$(echo "$loc" | tr '[:upper:]' '[:lower:]')"
+    case "$loc" in
+        ru*) echo ru ;;
+        zh*) echo zh ;;
+        *) echo en ;;
+    esac
+}
+
+if [ -f "$CONFIG_FILE" ]; then
+    LANGUAGE="$(cat "$CONFIG_FILE")"
+else
+    LANGUAGE="$(detect_system_lang)"
+fi
+check_deps
+main_menu

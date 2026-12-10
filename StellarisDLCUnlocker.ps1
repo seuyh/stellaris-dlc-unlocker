@@ -91,7 +91,7 @@ $JSDELIVR_DLC_URL    = 'https://cdn.jsdelivr.net/gh/seuyh/stellaris-dlc-unlocker
 $JSDELIVR_HASHES_URL = 'https://cdn.jsdelivr.net/gh/seuyh/stellaris-dlc-unlocker@main/hashes.json'
 
 $SERVER_URL        = 'anblocker.biz'
-$ALT_LAUNCHERS     = @('paradox-launcher-installer-2026_11_1.exe', 'launcher-installer-windows_2024.14.msi', 'launcher-installer-windows_2024.13.msi')
+$ALT_LAUNCHERS     = @('launcher-installer-windows_2026.15.exe' ,'paradox-launcher-installer-2026_11_1.exe', 'launcher-installer-windows_2024.14.msi', 'launcher-installer-windows_2024.13.msi')
 
 $STEAMCMD_API      = 'https://api.steamcmd.net/v1/info'
 
@@ -130,6 +130,8 @@ $BUILTIN = @{
         unstable_warning_none='(No unstable DLC folders found)'
         confirm_unstable='Install unstable DLCs anyway?'
         sandbox_warn='⚠ Incompatible Sandbox launcher detected! It will be forcefully removed and reinstalled.'
+        launcher_no_patch='No compatible Paradox Launcher resources folder was found, so SmokeAPI could not be installed. Select another launcher version in the dropdown and run the installation again.'
+        launcher_both_failed='Paradox Launcher could not be reinstalled (exit code: {0}). Close the unlocker and restart it as Administrator. Also, no compatible launcher resources folder was found. Select another launcher version in the dropdown and try again.'
     }
     ru = @{
         title='STELLARIS DLC UNLOCKER'; path_label='ПУТЬ К STELLARIS'; lbl_launcher_path='ПУТЬ К ЛАУНЧЕРУ'; browse='Обзор'
@@ -155,6 +157,8 @@ $BUILTIN = @{
         unstable_warning_none='(Нестабильные папки DLC не найдены)'
         confirm_unstable='Всё равно установить нестабильные DLC?'
         sandbox_warn='⚠ Обнаружен несовместимый Sandbox-лаунчер! Он будет принудительно удалён и переустановлен.'
+        launcher_no_patch='Не найдена подходящая папка ресурсов Paradox Launcher, поэтому SmokeAPI не установлен. Выберите альтернативную версию лаунчера в выпадающем списке и запустите установку ещё раз.'
+        launcher_both_failed='Не удалось переустановить Paradox Launcher (код: {0}). Закройте Unlocker и запустите его от имени администратора. Кроме того, не найдена подходящая папка ресурсов лаунчера. Выберите альтернативную версию лаунчера в списке и повторите установку.'
     }
     zh = @{
         title='STELLARIS DLC UNLOCKER'; path_label='STELLARIS 路径'; lbl_launcher_path='启动器路径'; browse='浏览'
@@ -179,6 +183,8 @@ $BUILTIN = @{
         unstable_warning_none='（未找到不稳定 DLC 文件夹）'
         confirm_unstable='仍然安装不稳定 DLC？'
         sandbox_warn='⚠ 检测到不兼容的沙盒启动器！将被强制卸载并重新安装。'
+        launcher_no_patch='未找到兼容的 Paradox Launcher 资源文件夹，因此无法安装 SmokeAPI。请在下拉列表中选择其他启动器版本，然后重新运行安装。'
+        launcher_both_failed='无法重新安装 Paradox Launcher（退出代码：{0}）。请关闭 Unlocker 并以管理员身份重新启动。另外，未找到兼容的启动器资源文件夹。请在下拉列表中选择其他启动器版本，然后重试。'
     }
 }
 
@@ -410,7 +416,7 @@ $BG_COMMON = {
         }
 
         if (-not $isAdmin) {
-            _Log "  HKLM entries not cleaned (not running as Administrator). Re-run this script as Administrator to remove them." 'WARN'
+            _Log "  HKLM cleanup skipped (not running as Administrator)." 'INFO'
         }
 
         _Log "  Deep cleanup finished." 'OK'
@@ -570,13 +576,13 @@ $INSTALL_SCRIPT = [scriptblock]::Create($BG_COMMON.ToString() + @'
 
     New-Item -ItemType Directory -Path (Join-Path $_GAMEPATH 'dlc') -Force | Out-Null
 
-    _Log "⬇ Syncing creamapi files from repo..."
+    _Log "⬇ Syncing CreamAPI game files and SmokeAPI launcher files from repo..."
     $steamCache  = Join-Path $_CACHE_DIR 'creamapi_steam_files'
     $launchCache = Join-Path $_CACHE_DIR 'creamapi_launcher_files'
 
     $fallbackFiles = @{
         'creamapi_steam_files' = @('Emulator64.dll', 'LinkNeverDie_Com_64.dll', 'SWLoader.txt', 'SWconfig.ini', 'cream_api.ini', 'steam_api64_org_game.dll', 'steam_api64_org_launcher.dll')
-        'creamapi_launcher_files' = @('cream_api.ini', 'sdkencryptedappticket64.dll', 'steam_api64.dll', 'steam_api64_o.dll')
+        'creamapi_launcher_files' = @('steam_api64.dll', 'SmokeAPI.config.json', 'cream_api.ini')
     }
 
     foreach ($pair in @(@{sub='creamapi_steam_files';dest=$steamCache},@{sub='creamapi_launcher_files';dest=$launchCache})) {
@@ -584,23 +590,47 @@ $INSTALL_SCRIPT = [scriptblock]::Create($BG_COMMON.ToString() + @'
         $useJsDelivr = $false
 
         try {
-            $wc2 = [System.Net.WebClient]::new(); $wc2.Headers.Add('User-Agent','StellarisDLCUnlocker-PS/1.0')
-            $items = ($wc2.DownloadString("$_ORIGIN_API/$($pair.sub)") | ConvertFrom-Json)
-            foreach ($item in $items) {
-                if ($item.type -eq 'file') {
-                    $dest2 = Join-Path $pair.dest $item.name
-                    $hashFile = "$dest2.sha"
-                    if (-not ((Test-Path $dest2) -and (Test-Path $hashFile) -and ((Get-Content $hashFile -Raw).Trim() -eq $item.sha))) {
-                        $wc3 = [System.Net.WebClient]::new(); $wc3.Headers.Add('User-Agent','StellarisDLCUnlocker-PS/1.0')
-                        $wc3.DownloadFile($item.download_url, $dest2); $wc3.Dispose()
-                        $item.sha | Out-File -FilePath $hashFile -Encoding ascii -Force
-                        _Log "  OK (GitHub): $($item.name)" 'OK'
-                    }
+            $wc2 = [System.Net.WebClient]::new()
+            $wc2.Headers.Add('User-Agent','StellarisDLCUnlocker-PS/1.0')
+            $items = @($wc2.DownloadString("$_ORIGIN_API/$($pair.sub)") | ConvertFrom-Json)
+            $wc2.Dispose()
+
+            if ($pair.sub -eq 'creamapi_launcher_files') {
+                $githubFileItems = @($items | Where-Object { $_.type -eq 'file' -and $_.name -ne 'manifest.json' })
+                $githubFileNames = @($githubFileItems | ForEach-Object { [string]$_.name })
+
+                $missingRequired = @($fallbackFiles[$pair.sub] | Where-Object { $_ -notin $githubFileNames })
+                if ($missingRequired.Count -gt 0) {
+                    throw "GitHub launcher folder is missing required file(s): $($missingRequired -join ', ')"
+                }
+
+                $allowedCacheNames = @($githubFileNames) + @($githubFileNames | ForEach-Object { "$_.sha" })
+                Get-ChildItem -LiteralPath $pair.dest -Force -ErrorAction SilentlyContinue |
+                    Where-Object { $_.PSIsContainer -or $_.Name -notin $allowedCacheNames } |
+                    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+                _Log "  Launcher cache reconciled with GitHub folder ($($githubFileNames.Count) file(s))." 'OK'
+
+                $downloadItems = $githubFileItems
+            } else {
+                $downloadItems = @($items | Where-Object { $_.type -eq 'file' })
+            }
+
+            foreach ($item in $downloadItems) {
+                $dest2 = Join-Path $pair.dest $item.name
+                $hashFile = "$dest2.sha"
+                if (-not ((Test-Path $dest2) -and (Test-Path $hashFile) -and ((Get-Content $hashFile -Raw).Trim() -eq $item.sha))) {
+                    $wc3 = [System.Net.WebClient]::new()
+                    $wc3.Headers.Add('User-Agent','StellarisDLCUnlocker-PS/1.0')
+                    $wc3.DownloadFile($item.download_url, $dest2)
+                    $wc3.Dispose()
+                    $item.sha | Out-File -FilePath $hashFile -Encoding ascii -Force
+                    _Log "  OK (GitHub): $($item.name)" 'OK'
+                } else {
+                    _Log "  Cached (GitHub): $($item.name)" 'OK'
                 }
             }
-            $wc2.Dispose()
         } catch {
-            _Log "  GitHub API timeout/error, switching to jsDelivr for $($pair.sub)..." 'WARN'
+            _Log "  GitHub API timeout/error, switching to jsDelivr for $($pair.sub)... $($_.Exception.Message)" 'WARN'
             $useJsDelivr = $true
         }
 
@@ -611,17 +641,29 @@ $INSTALL_SCRIPT = [scriptblock]::Create($BG_COMMON.ToString() + @'
             try {
                 $wc4 = [System.Net.WebClient]::new()
                 $wc4.Headers.Add('User-Agent','StellarisDLCUnlocker-PS/1.0')
-                $manifest = ($wc4.DownloadString("$baseUrl/manifest.json") | ConvertFrom-Json)
+                $manifest = @($wc4.DownloadString("$baseUrl/manifest.json") | ConvertFrom-Json)
                 $wc4.Dispose()
             } catch {
-                _Log "  No manifest.json via jsDelivr for $($pair.sub), will re-download all." 'WARN'
+                _Log "  No manifest.json via jsDelivr for $($pair.sub), will re-download from the explicit fallback list." 'WARN'
+            }
+
+            if ($pair.sub -eq 'creamapi_launcher_files') {
+                $manifestFileNames = @($manifest | Where-Object { $_.name -and $_.name -in $fallbackFiles[$pair.sub] } | ForEach-Object { [string]$_.name })
+                if ($manifestFileNames.Count -eq 0) {
+                    $manifestFileNames = @($fallbackFiles[$pair.sub])
+                }
+                $jsDelivrAllowedNames = @($manifestFileNames) + @($manifestFileNames | ForEach-Object { "$_.sha" })
+                Get-ChildItem -LiteralPath $pair.dest -Force -ErrorAction SilentlyContinue |
+                    Where-Object { $_.PSIsContainer -or $_.Name -notin $jsDelivrAllowedNames } |
+                    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+                _Log "  Launcher cache reconciled with jsDelivr manifest ($($manifestFileNames.Count) file(s))." 'OK'
             }
 
             foreach ($f in $fallbackFiles[$pair.sub]) {
                 $dest2    = Join-Path $pair.dest $f
                 $hashFile = "$dest2.sha"
 
-                $remoteSha   = if ($manifest) { ($manifest | Where-Object { $_.name -eq $f }).sha } else { $null }
+                $remoteSha = if ($manifest) { ($manifest | Where-Object { $_.name -eq $f } | Select-Object -First 1).sha } else { $null }
                 $needDownload = $true
                 if ($remoteSha -and (Test-Path $dest2) -and (Test-Path $hashFile) -and
                     ((Get-Content $hashFile -Raw).Trim() -eq $remoteSha)) {
@@ -644,11 +686,19 @@ $INSTALL_SCRIPT = [scriptblock]::Create($BG_COMMON.ToString() + @'
                 }
             }
         }
+
+        if ($pair.sub -eq 'creamapi_launcher_files') {
+            foreach ($requiredFile in $fallbackFiles[$pair.sub]) {
+                if (-not (Test-Path (Join-Path $pair.dest $requiredFile))) {
+                    throw "Required SmokeAPI launcher file is missing after GitHub/jsDelivr download: $requiredFile"
+                }
+            }
+        }
     }
-    _Log "⬇ Syncing creamapi_launcher_files from repo... done."
+    _Log "⬇ Syncing SmokeAPI launcher files from repo... done."
 
     _Log "🔄 Updating cream_api.ini via steamcmd..."
-    foreach ($iniPath in @((Join-Path $steamCache 'cream_api.ini'),(Join-Path $launchCache 'cream_api.ini'))) {
+    foreach ($iniPath in @((Join-Path $steamCache 'cream_api.ini'), (Join-Path $launchCache 'cream_api.ini'))) {
         if (-not (Test-Path $iniPath)) { continue }
         try {
             $req = [System.Net.HttpWebRequest]::Create("$_STEAMCMD_API/$_APPID")
@@ -727,6 +777,10 @@ $INSTALL_SCRIPT = [scriptblock]::Create($BG_COMMON.ToString() + @'
             _Log "  Unpacked: $($z.BaseName)" 'OK'
         } catch { _Log "  Unzip error $($z.Name): $($_.Exception.Message)" 'ERROR' }
     }
+
+    $launcherInstallFailed = $false
+    $launcherInstallExitCode = $null
+    $launcherPatchedCount = 0
 
     if (-not $_SKIP) {
         _Log "🔧 Reinstalling Paradox Launcher..."
@@ -846,6 +900,7 @@ $INSTALL_SCRIPT = [scriptblock]::Create($BG_COMMON.ToString() + @'
                     $psi2 = [System.Diagnostics.ProcessStartInfo]::new('msiexec.exe', "/package `"$installerPath`" /quiet /norestart CREATE_DESKTOP_SHORTCUT=0")
                     $psi2.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Hidden; $psi2.CreateNoWindow = $true
                     $proc2 = [System.Diagnostics.Process]::Start($psi2); $proc2.WaitForExit()
+                    $launcherInstallExitCode = $proc2.ExitCode
                     _Log "  Package exit code: $($proc2.ExitCode)"
 
                     if ($proc2.ExitCode -in @(0, 3010, 1641)) {
@@ -864,21 +919,27 @@ $INSTALL_SCRIPT = [scriptblock]::Create($BG_COMMON.ToString() + @'
                             Start-Sleep -Seconds 2
                             $retry++
                         } else {
-                            _Log "  Install still failing after cleanup." 'ERROR'
+                            _Log "  Install still failing after cleanup." 'WARN'
                             break
                         }
                     }
+                }
+                if (-not $success) {
+                    $launcherInstallFailed = $true
+                    _Log "  Launcher reinstall did not complete successfully." 'WARN'
                 }
             } else {
                 _Log "  Running installer /quiet (EXE)..."
                 $psi2 = [System.Diagnostics.ProcessStartInfo]::new($installerPath, "/quiet /norestart")
                 $psi2.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Hidden; $psi2.CreateNoWindow = $true
                 $proc2 = [System.Diagnostics.Process]::Start($psi2); $proc2.WaitForExit()
+                $launcherInstallExitCode = $proc2.ExitCode
                 _Log "  Install exit code: $($proc2.ExitCode)"
 
                 if ($proc2.ExitCode -in @(0, 3010, 1641)) {
                     _Log "  Launcher reinstalled." 'OK'
                 } else {
+                    $launcherInstallFailed = $true
                     _Log "  Launcher install returned code: $($proc2.ExitCode)" 'WARN'
                     _Log "  Running deep cleanup as fallback..." 'WARN'
                     _CleanPhantomLauncherRecords
@@ -887,7 +948,7 @@ $INSTALL_SCRIPT = [scriptblock]::Create($BG_COMMON.ToString() + @'
         } else { _Log "  No installer found in game folder — skipping launcher reinstall." 'WARN' }
     } else { _Log "  Launcher reinstall skipped." }
 
-    _Log "📋 Patching launcher folders..."
+    _Log "📋 Patching launcher folders with SmokeAPI..."
     $launcherBase = if (-not [string]::IsNullOrWhiteSpace($_LAUNCHERPATH) -and (Test-Path $_LAUNCHERPATH)) {
     $_LAUNCHERPATH
     } else {
@@ -907,8 +968,28 @@ $INSTALL_SCRIPT = [scriptblock]::Create($BG_COMMON.ToString() + @'
             $t1 = Join-Path $lf.FullName 'resources\app.asar.unpacked\node_modules\greenworks\lib'
             $t2 = Join-Path $lf.FullName 'resources\app\dist\main'
             $tgt = if (Test-Path $t1) { $t1 } elseif (Test-Path $t2) { $t2 } else { $null }
-            if ($tgt) { Copy-Item "$launchCache\*" $tgt -Recurse -Force; _Log "    Patched: $tgt" 'OK' }
-            else { _Log "    No patchable resources folder found." 'WARN' }
+            if ($tgt) {
+                $launcherFiles = @(Get-ChildItem -LiteralPath $launchCache -File -Force | Where-Object { $_.Name -notlike '*.sha' })
+                if ($launcherFiles.Count -eq 0) {
+                    throw 'No launcher files found in cache.'
+                }
+
+                $launcherDll = Join-Path $tgt 'steam_api64.dll'
+                $launcherDllBackup = Join-Path $tgt 'steam_api64_o.dll'
+                if (($launcherFiles.Name -contains 'steam_api64.dll') -and (Test-Path -LiteralPath $launcherDll) -and -not (Test-Path -LiteralPath $launcherDllBackup)) {
+                    Move-Item -LiteralPath $launcherDll -Destination $launcherDllBackup
+                    _Log "    Original steam_api64.dll backed up as steam_api64_o.dll" 'OK'
+                } elseif (Test-Path -LiteralPath $launcherDllBackup) {
+                    _Log "    Existing steam_api64_o.dll backup preserved." 'OK'
+                }
+
+                foreach ($launcherFile in $launcherFiles) {
+                    Copy-Item -LiteralPath $launcherFile.FullName -Destination $tgt -Force
+                    _Log "    Installed: $($launcherFile.Name)" 'OK'
+                }
+                $launcherPatchedCount++
+                _Log "    Patched: $tgt" 'OK'
+            } else { _Log "    No patchable resources folder found." 'WARN' }
         }
     } else { _Log "  Launcher base not found: $launcherBase" 'WARN' }
 
@@ -917,8 +998,21 @@ $INSTALL_SCRIPT = [scriptblock]::Create($BG_COMMON.ToString() + @'
     _Log "  Steam files copied." 'OK'
     $_Q.Enqueue([pscustomobject]@{ t='speed_reset' })
     _Log ''
-    _Log "✅ Done! Launch Stellaris via Steam." 'OK'
-    _FileLog "✅ Installation completed successfully."
+    if ($launcherPatchedCount -eq 0) {
+        _Log "❌ No patchable launcher resources folder was found." 'ERROR'
+        if ($launcherInstallFailed) {
+            _FileLog "Installation incomplete. Launcher reinstall failed with exit code $launcherInstallExitCode and no launcher resources folder could be patched." 'ERROR'
+        } else {
+            _FileLog "Installation incomplete. No compatible launcher resources folder could be patched." 'ERROR'
+        }
+        $_Q.Enqueue([pscustomobject]@{ t='launcher_install_result'; patchFailed=$true; reinstallFailed=[bool]$launcherInstallFailed; exitCode=$launcherInstallExitCode })
+    } else {
+        if ($launcherInstallFailed) {
+            _Log "  Installer returned code $launcherInstallExitCode, but the existing launcher was patched successfully." 'OK'
+        }
+        _Log "✅ Done! Launch Stellaris via Steam." 'OK'
+        _FileLog "✅ Installation completed successfully."
+    }
     $_Q.Enqueue([pscustomobject]@{ t='install_done' })
 
     } catch {
@@ -1223,6 +1317,14 @@ $drainTimer.Add_Tick({
                 $script:outdatedFolders = @()
                 Update-UI; Refresh-DlcList
                 $launchBtn.Visibility=[System.Windows.Visibility]::Visible
+            }
+            'launcher_install_result' {
+                $message = if ($item.reinstallFailed) {
+                    (T 'launcher_both_failed') -f $item.exitCode
+                } else {
+                    T 'launcher_no_patch'
+                }
+                [System.Windows.MessageBox]::Show($message, (T 'err_title'), [System.Windows.MessageBoxButton]::OK, [System.Windows.MessageBoxImage]::Error) | Out-Null
             }
             'speed_reset' { $speedLbl.Text=''; $curLbl.Text='' }
             'progress'    { $pBarFile.Value=$item.pfile; if ($item.speed) {$speedLbl.Text=$item.speed}; if ($item.cur) {$curLbl.Text=$item.cur} }
