@@ -121,6 +121,8 @@ To the author of the manual DLC unlocking guide on [PLAYGROUND](https://www.play
 
 Translation into Simple Chinese: [wuyilingwei](https://github.com/wuyilingwei).
 
+The Windows version is built on top of [CreamInstaller](https://github.com/FroggMaster/CreamInstaller).
+
 The Linux version is built on top of [CreamLinux](https://github.com/anticitizn/creamlinux).
 
 ---

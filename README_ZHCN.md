@@ -120,6 +120,8 @@ https://github.com/seuyh/stellaris-dlc-unlocker/issues
 
 翻译成简体中文 [wuyilingwei](https://github.com/wuyilingwei)。
 
+Windows 版本基于 [CreamInstaller](https://github.com/FroggMaster/CreamInstaller) 构建。
+
 Linux 版本基于 [CreamLinux](https://github.com/anticitizn/creamlinux) 构建。
 
 ---

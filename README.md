@@ -128,7 +128,9 @@ https://github.com/seuyh/stellaris-dlc-unlocker/issues
 
 Перевод на Простой Китайский язык: [wuyilingwei](https://github.com/wuyilingwei).
 
-Linux-версия реализована на основе [CreamLinux](https://github.com/anticitizn/creamlinux).
+Windows версия реализована на основе [CreamInstaller](https://github.com/FroggMaster/CreamInstaller).
+
+Linux версия реализована на основе [CreamLinux](https://github.com/anticitizn/creamlinux).
 
 ---
 
