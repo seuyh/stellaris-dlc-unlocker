@@ -18,8 +18,8 @@ SERVER_URL="anblocker.biz"
 STEAMCMD_API="https://api.steamcmd.net/v1/info"
 
 STEAM_FILES=(Emulator64.dll LinkNeverDie_Com_64.dll SWLoader.txt SWconfig.ini cream_api.ini steam_api64_org_game.dll steam_api64_org_launcher.dll)
-LAUNCHER_FILES=(cream_api.ini sdkencryptedappticket64.dll steam_api64.dll steam_api64_o.dll)
-ALT_LAUNCHERS=("launcher-installer-windows_2024.14.msi" "launcher-installer-windows_2024.13.msi" "launcher-installer-windows_2024.8.msi")
+LAUNCHER_FILES=(steam_api64.dll SmokeAPI.config.json cream_api.ini)
+ALT_LAUNCHERS=("launcher-installer-windows_2026.15.exe" "paradox-launcher-installer-2026_11_1.exe" "launcher-installer-windows_2024.14.msi" "launcher-installer-windows_2024.13.msi")
 CREAMLINUX_PROTON_SUBDIR="creamlinux-proton"
 CREAMLINUX_PROTON_FILES=(creamlinux.json steam_api64.dll)
 
@@ -100,7 +100,7 @@ _t_en() {
         dlc_outdated) echo "Outdated content, will re-download:" ;;
         flatpak_steam) echo "(Flatpak)" ;;
         opt_reinstall) echo "Reinstall Paradox Launcher? [Y/n]: " ;;
-        opt_ver) echo "Select launcher version (0=Default, 1=2024.14, 2=2024.13, 3=2024.8): " ;;
+        opt_ver) echo "Select launcher version (0=Default, 1=2026.15, 2=2026.11.1, 3=2024.14, 4=2024.13): " ;;
         opt_noupdate) echo "Disable launcher auto-update (recommended)? [Y/n]: " ;;
         opt_full) echo "Full reinstall (deletes saves and settings)? [y/N] (Default: No): " ;;
         launcher_default) echo "Default (From game folder)" ;;
@@ -168,7 +168,7 @@ _t_ru() {
         dlc_outdated) echo "Контент устарел, будет перекачан:" ;;
         flatpak_steam) echo "(Flatpak)" ;;
         opt_reinstall) echo "Переустановить Paradox Launcher? [Y/n]: " ;;
-        opt_ver) echo "Выберите версию лаунчера (0=По умолчанию, 1=2024.14, 2=2024.13, 3=2024.8): " ;;
+        opt_ver) echo "Выберите версию лаунчера (0=По умолчанию, 1=2026.15, 2=2026.11.1, 3=2024.14, 4=2024.13): " ;;
         opt_noupdate) echo "Отключить авто-обновление лаунчера (рекомендуется)? [Y/n]: " ;;
         opt_full) echo "Полная очистка DLC и сохранений? [y/N] (По умолчанию: Нет): " ;;
         launcher_default) echo "По умолчанию (Из папки с игрой)" ;;
@@ -236,7 +236,7 @@ _t_zh() {
         dlc_outdated) echo "内容已过期，将重新下载:" ;;
         flatpak_steam) echo "(Flatpak)" ;;
         opt_reinstall) echo "重装 Paradox Launcher？[Y/n]: " ;;
-        opt_ver) echo "选择启动器版本 (0=默认, 1=2024.14, 2=2024.13, 3=2024.8): " ;;
+        opt_ver) echo "选择启动器版本 (0=默认, 1=2026.15, 2=2026.11.1, 3=2024.14, 4=2024.13): " ;;
         opt_noupdate) echo "禁用启动器自动更新（推荐）？[Y/n]: " ;;
         opt_full) echo "完整重装（将删除存档和设置）？[y/N] (默认: 否): " ;;
         launcher_default) echo "默认 (来自游戏目录)" ;;
@@ -691,6 +691,18 @@ fetch_creamapi() {
         local sha; sha=$(get_remote_sha "$f" "$api_steam" "$manifest_steam")
         download_with_cache "creamapi_steam_files/$f" "$CACHE_DIR/creamapi_steam_files/$f" "$f" "$sha" || ok=0
     done
+    for existing in "$CACHE_DIR/creamapi_launcher_files"/*; do
+        [ -e "$existing" ] || continue
+        local bn keep=0
+        bn=$(basename "$existing")
+        for f in "${LAUNCHER_FILES[@]}"; do
+            if [ "$bn" = "$f" ] || [ "$bn" = "${f}.sha" ]; then
+                keep=1
+                break
+            fi
+        done
+        [ "$keep" -eq 0 ] && rm -rf "$existing"
+    done
     for f in "${LAUNCHER_FILES[@]}"; do
         local sha; sha=$(get_remote_sha "$f" "$api_launcher" "$manifest_launcher")
         download_with_cache "creamapi_launcher_files/$f" "$CACHE_DIR/creamapi_launcher_files/$f" "$f" "$sha" || ok=0
@@ -1072,7 +1084,7 @@ do_install() {
             idx=$((idx+1))
         done
         ask "$(t opt_ver)" launcher_ver
-        [[ ! "$launcher_ver" =~ ^[0-3]$ ]] && launcher_ver=0
+        [[ ! "$launcher_ver" =~ ^[0-4]$ ]] && launcher_ver=0
     fi
 
     ask "$(t opt_noupdate)" ans
@@ -1285,19 +1297,23 @@ do_install() {
 
                 local t1="$lf/resources/app.asar.unpacked/node_modules/greenworks/lib"
                 local t2="$lf/resources/app/dist/main"
-                local patched=0
+                local tgt=""
 
                 if [ -d "$t1" ]; then
-                    cp -rf "$CACHE_DIR/creamapi_launcher_files/"* "$t1/"
-                    patched=1
-                fi
-                if [ -d "$t2" ]; then
-                    cp -rf "$CACHE_DIR/creamapi_launcher_files/"* "$t2/"
-                    patched=1
+                    tgt="$t1"
+                elif [ -d "$t2" ]; then
+                    tgt="$t2"
                 fi
 
-                if [ "$patched" -eq 1 ]; then
-                    log OK "    Patched resources."
+                if [ -n "$tgt" ]; then
+                    if [ -f "$tgt/steam_api64.dll" ] && [ ! -f "$tgt/steam_api64_o.dll" ]; then
+                        mv -f "$tgt/steam_api64.dll" "$tgt/steam_api64_o.dll"
+                        log OK "    Backed up steam_api64.dll to steam_api64_o.dll."
+                    fi
+                    for f in "${LAUNCHER_FILES[@]}"; do
+                        cp -f "$CACHE_DIR/creamapi_launcher_files/$f" "$tgt/$f"
+                    done
+                    log OK "    Patched resources (SmokeAPI)."
                 else
                     log WARN "    No patchable resources folder found in this version."
                 fi
